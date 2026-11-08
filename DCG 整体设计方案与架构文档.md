@@ -159,7 +159,7 @@ Schema 是 DCG 唯一的输入：一份 JSON 同时声明「输出什么结构�
 | `before` | `null` | 表达式 / `py{}` / `@函数名` | 数据级前处理：输入定位后一次求值，入参是全量数据，返回值替换输入数据 |
 | `after` | `null` | 表达式 / `py{}` / `@函数名` | 数据级后处理：结果组装后一次求值，入参是全量结果，返回值替换返回值 |
 | `trace` | `false` | bool | 调试产物开关，与正式产物分离，不污染热路径 |
-| `where` | `null` | 表达式 | 逐行布尔过滤：作用在输入行上，假值与 undefined 的行丢弃；编译成 `_d=[R for R in _d if (…)]`，位置见 §8.3 |
+| `where` | `null` | 表达式 | 逐行布尔过滤：作用在输入行上，假值与 undefined 的行丢弃（缺列不是 undefined，见 §8.3）；编译成 `_d=[R for R in _d if (…)]`，位置见 §8.3 |
 | `expand` | `null` | `out.fields` 里已声明的字段名 | 列表一行扩成 N 行：其余字段复制，空数组丢行，非数组按单元素保留；仅 `shape` 为 `list` / `rows` 时可用（§8.3） |
 
 各组合的可观察行为在 §8 给出；这里只强调一条：**形状不可运行期切换** —— 要两种输出就 build 两个产物。
@@ -815,7 +815,9 @@ _h0=_sh(_hq0)
 
 语义：
 
-* `where`：逐行布尔表达式，作用在输入行上 —— `$.` / `$l.` 都指当前输入行，作用域与字段 `expr` 相同。求值为假值或 `undefined` 的行被丢弃，其余行原样进入行循环。产物里是一行推导式 `_d=[R for R in _d if (…)]`。
+* `where`：逐行布尔表达式，作用在输入行上 —— `$.` / `$l.` 都指当前输入行，作用域与字段 `expr` 相同。求值为假值或 `undefined` 的行被丢弃（缺列不是 `undefined`，见下两句），其余行原样进入行循环。产物里是一行推导式 `_d=[R for R in _d if (…)]`。
+* `where` 的三种写法等价：`$.amount`、`$l.amount`、裸名 `amount` 都指当前输入行。写成 `$amount` 不是合法写法，validate 阶段就报 `行模式没有变量作用域：$amount 不是任何函数字面量的形参（逐行函数只看到行与整批数据）；要取本行字段请写裸名 amount 或 $.amount`。作用域是输入行本身，与 `out.fields` 声明了哪些字段无关 —— 可以引用未声明的列。
+* `where` 丢掉的是「求值为假」的行，不是「取不到值」的行：`undefined` 哨兵的布尔值为假（`_Undef.__bool__` 返回 `False`），所以表达式返回 `undefined` 会丢行；但引用不存在的列不会得到 `undefined` —— 行是 dict 时走 `R['missing']`，抛 `KeyError: 'missing'`，不会安静丢行。行是位置数组（单字段 `shape=list` 形态）时取字符串列下标抛 `TypeError: list indices must be integers or slices, not str`，要改用 `$[1]` 这类下标写法。
 * `expand`：取一个 `out.fields` 里已声明的字段名。该字段是数组时，一行展开成 N 行、其余字段逐行复制；空数组丢弃该行；非数组（含 `null` 与缺失）按单元素保留一行。产物里是运行期 helper 调用 `_xp(<rows>, '<col>', <pos>)`。
 * 两者都只声明、不改结构：`where` 不新增字段，`expand` 不新增列，`out.fields` 仍是唯一的结构来源。
 

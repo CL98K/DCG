@@ -486,6 +486,9 @@ index -> return {i:r for i,r in enumerate(_o)}
 `output` 里除 `shape` 之外还有两个键决定「哪些行进结果、一个字段怎么变成多行」，它们是 `output.where` 与 `output.expand`：
 
 * `where`：逐行布尔表达式，作用在输入行上（`$.` / `$l.` 指当前输入行，与字段 `expr` 同作用域）。`$r.` 在 `where` 里被编译期拒绝——那里没有右行，要用右表字段就把条件写进 `$lookup` 的第 7 个参数。表达式为假值或 `undefined` 的行被丢弃，其余保留。产物里是 `_d=[R for R in _d if (…)]`，位置在 `output.before` 之后、`_o=[]` 与 `for R in _d:` 之前，所以被丢掉的行不会执行 `$lookup`。
+  * 返回 `undefined` 也算假值：`_Undef.__bool__` 为 `False`（`dcg/runtime.py:105-124`），因此「表达式返回 `undefined`」与「表达式为 `false` / `0` / `""` / `null`」一样只是丢行，不报错。
+  * 但「引用不存在的列」不会得到 `undefined`，也不是安静丢行：行是 dict 时 `R['missing']` 抛 `KeyError`；行是位置数组时用字符串列下标取列抛 `TypeError`，要按位置写 `$[1]`。`where` 的作用域就是输入行本身，所以它可以引用未在 `out.fields` 里声明的列——`out.fields` 只约束输出字段，不约束 `where` 能看到什么。
+  * `$.amount` 与 `$l.amount` 都指当前输入行，裸名 `amount` 同样可用；`$amount` 不行，它在 validate 阶段就报：`行模式没有变量作用域：$amount 不是任何函数字面量的形参（逐行函数只看到行与整批数据）；要取本行字段请写裸名 amount 或 $.amount`。
 * `expand`：必须是 `out.fields` 里已声明的字段名，否则 build 期 `SchemaError`；且只在 `output.shape` 为 `"list"` / `"rows"` 时可用。该字段是数组时一行展开成 N 行（其余字段逐份复制），空数组丢弃该行，非数组（含 `null` / 缺失）按单元素保留一行。产物里是 runtime helper `_xp(rows, col, pos)`：`shape="list"` 的行是位置行，`pos` 指出目标列在行里的下标，由编译器 `_Gen._expand_pos` 在 build 期算出；单字段扁平形态的 `pos` 为 `None`，此时行本身就是该列的值。
 * 执行顺序（`output` 六个键都挂在这条链上）：`input.source` → 槽位绑定（`_T` / `_i0…`）→ `output.before` → `output.where` → 行循环（含 `$lookup`）→ shape 组装 → `output.expand` → `output.after`。`before` 在槽位绑定之后、`where` 之前（因此也先于所有 `$lookup`），`after` 仍最后（`expand` 之后）；`where` / `expand` 不改这两个钩子的语义。
 * `before` / `after`：**数据级钩子**，每个都只求值一次，不逐行跑；按行筛选交给 `where`，这里做的是对整份数据的变换。

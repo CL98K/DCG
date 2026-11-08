@@ -1,32 +1,80 @@
 # PROGRESS
 
 ```yaml
-objective: 修正规范在 m05282 十九条与 m05311 十二条自述中暴露的缺口，落盘 19 项改动并自检至 0 失败（用户 m05282 / m05311 / m05319「改吧」）
+objective: 按用户 m00781「一并同步，然后 commit」把 where 语义澄清（缺列不是 undefined 丢行）同步到剩余 4 处同类措辞，验收通过后提交本轮全部文档改动
 accept:
-  - [x] `python -X utf8 %TEMP%/ver37.py` 输出 CHECKS 23 / TOTAL FAILED 0
-  - [x] 同上输出中「15 19项条文」行为 PASS（lack=[]），即 19 项改动条文全部在 AGENTS.md 与 temp/ 中可检索到
-  - [x] `python -X utf8 C:/Users/black/Desktop/AGENTS/temp/verify.py C:/Users/black/Desktop/DCG/PROGRESS.md` 输出 TOTAL FAILED 0
-  - [x] `python -c "import hashlib;..."` 比对 AGENTS.md 与 DCG/AGENTS.md 的 sha256 相等（ver37 判据 1c PASS）
-  - [x] `temp/incident-index.md` 中 `^\| §\d` 行数 = 47 且每行含 §1-§9（ver37 判据 16/16b PASS）
-  - [x] `%TEMP%` 下本会话产生的 .py 残留数 = 0
-step: 23 项自检 0 失败；19 项改动已落盘并同步；等用户裁定是否提交工作区改动
-state: done
-done:
-  - fix35.py 落盘 19 项：AGENTS.md 15 处（E1-E16、E18）、progress-log-template 加 spec-change 行、self-check 临时文件分界、incident-index +12 行
-  - 新建 temp/verify.py（5,021 B / 143 行）：PROGRESS.md 通用校验器，17 字段 / 占位符 / x-y / state / 计数 / teammates 10 字段 / 时间格式 / BOM
-  - fix36.py：写域外红点条两处标识符补反引号（`complete`、`--deselect`），改判据前先改文件
-  - ver37.py 23 项判据：编码行尾 / 模板 BOM-CRLF / 副本 sha256 / 节结构 1-9 / 阈值表 15 行 / 正文无阈值数值 / W30 / W18 / 整行重复 / 文件名引用 / 第N节死引用 / §范围 / 模板§越界 / 绝对路径唯一 / 中英混写 / 旧口径 / 索引双向 / 占位符 / 表格列数 / verify.py 可跑 / 19项条文 / 索引条数 / 索引格式
-  - 判据误报 7 处全部定位并修正（判据写错，非文件问题）：W18 按窗口判例外改按整行、绝对路径正则转义、混写豁免表补技术名词与选项编号、teammate 词边界、索引行前缀匹配、表格列数先剥 code span、E4 判据跟随改动
-doing: 无
+  - [x] `python -X utf8 -m pytest tests/test_doc_structure.py tests/test_docs_consistency.py tests/test_rule_consistency.py -q` 输出 0 failed（派发前基线 76 passed）
+  - [x] `python -X utf8 -m pytest -q` 全量 0 failed（基线 2254 passed / 8 skipped，total 2262）
+  - [x] `grep -c 'KeyError'` 在 `DCG Join 能力设计.md`、`DCG 整体设计方案与架构文档.md`、`JSONata 语法.md` 三份文件中各命中 ≥1
+  - [ ] `git status --porcelain` 中不再有未提交的文档改动；`git log --oneline -1` 为本次新提交且 `git show --stat` 只含本轮 4 份文档（+ PROGRESS.md / PROGRESS_LOG.md）
+step: task-9 / task-10 / task-11 全部完成并验收通过；已建 task-12 派 report-fix 执行提交
+state: runningdone:
+  - 取派发前基线（HEAD bac1299）：`git status --porcelain` = M AGENTS.md / M DCG 接口实现细节文档.md / M DCG 整体设计方案与架构文档.md / M PROGRESS.md / M PROGRESS_LOG.md / ?? PROGRESS-REPORT-MISS.md / ?? _log_broken_tmp.txt / ?? _log_head_tmp.txt / ?? tests/test_repo_hygiene.py
+  - 基线测试 `pytest tests/test_doc_structure.py tests/test_docs_consistency.py tests/test_rule_consistency.py -q` → COUNT_SUMMARY: 76 passed (total 76)
+  - 上一轮（m00677「修」）已完成：task-7 架构文档 +2/-0（:819/:820）、task-8 接口文档 +3/-0（:489/:490/:491），三件套 76 passed，全量 2254 passed / 8 skipped
+  - Lead 全仓 grep 定位剩余 4 处未同步措辞：`DCG Join 能力设计.md:207`、`DCG 整体设计方案与架构文档.md:162`、`DCG 整体设计方案与架构文档.md:818`、`JSONata 语法.md:460`
+  - 建 task-9（DCG Join 能力设计.md）、task-10（DCG 整体设计方案与架构文档.md，:162 与 :818）、task-11（JSONata 语法.md），三份写域互不重叠
+  - 已 send_message 派发：docs-bold → task-9、arch-doc → task-10、iface-doc → task-11，均含写域 / 连带只读文件 / 验收命令 / 预期失败清单 / 回报五项
+  - task-10 完成（arch-doc，completed revision 3）：`DCG 整体设计方案与架构文档.md:162` 加「（缺列不是 undefined，见 §8.3）」、`:818` 加「（缺列不是 `undefined`，见下两句）」；numstat `4 2`（净增 +2 含 task-7），915 行不变，表格 pipes 仍 5；三件套 76 passed
+  - Lead 实测复核 task-10：`git diff -- "DCG 整体设计方案与架构文档.md"` 两个 hunk（`@@ -159,7 +159,7 @@` 与 `@@ -815,7 +815,9 @@`）内容与成员回报一致；成员提出的 `**108 个名字**` 锚点疑点经 grep 核实为任务书写错（架构文档 :476 本无加粗，加粗形态只在接口文档 :700），无需恢复
+  - PROGRESS_LOG.md 追加 objective-switch（23:28），记录原 objective 已归档（state=done，accept 4/4）与新 objective
+  - task-9 完成（docs-bold，completed revision 3）：`DCG Join 能力设计.md:207` 原地扩充，numstat `1 1`（净增 0 行），433 行不变，加粗仍 17 组、单行≥3 组 0
+  - task-11 完成（iface-doc，completed revision 3）：`JSONata 语法.md:460` 原地扩充，numstat `1 1`（净增 0 行），1008 行不变，门禁锚点 :29/:92/:448 与 `**65**（去重 64`、`**263**` 均原样
+  - Lead 实测复核 task-9 / task-11：`git diff -- "DCG Join 能力设计.md"`（hunk `@@ -204,7 +204,7 @@`）与 `git diff -- "JSONata 语法.md"`（hunk `@@ -457,7 +457,7 @@`）原文与成员回报一致
+  - Lead 实测三件套 `python -X utf8 -m pytest tests/test_doc_structure.py tests/test_docs_consistency.py tests/test_rule_consistency.py -q` → COUNT_SUMMARY: 76 passed (total 76)
+  - Lead 实测全量 `python -X utf8 -m pytest -q` → COUNT_SUMMARY: 2254 passed / 8 skipped (total 2262)，exit 0
+  - Lead 实测判据③ `KeyError` 命中：`DCG Join 能力设计.md:207`、`DCG 整体设计方案与架构文档.md:820`、`JSONata 语法.md:460` 三份各 ≥1
+  - 建 task-12（git 提交，无写域，write_scopes=[]），派 report-fix：只 add 本轮 4 份文档 + PROGRESS.md + PROGRESS_LOG.md 共 6 项，严禁 git add -A，AGENTS.md 与 4 项未跟踪文件不 add
+doing: 等 report-fix 完成 task-12（提交）并回报
 blocked: 无
-risk: DCG 工作区改动 13 项未提交（提交属破坏性须用户授权）；temp/team.md「降级模型 1 次」是否算全局阈值待用户裁定
-next: 等用户裁定（1）是否提交 DCG 工作区改动（2）team.md 降级模型阈值口径
-eta: 无（等用户决策）
-team_mode: 未启用（元任务豁免：规则维护属 Lead 管理项）
-updated_at: 2026-11-08T22:33:00+08:00
-lead_poll_at: N/A
-poll_count: 0
-brief_count: 1
+risk: 三份文档含测试钉住的加粗门禁锚点（JSONata:29/:92/:448、`**65**`、`**263**`、`**33 条…正确值**`、架构 `**98 个 helper**`），误删会造成红点（`**108 个名字**` 经核实只在 `DCG 接口实现细节文档.md:700`，不在架构文档）；`_log_head_tmp.txt` / `_log_broken_tmp.txt` 来源未查，属未跟踪残留；` M AGENTS.md` 1 行用户已裁定「留着不提交」
+next: 等 report-fix 完成 task-12 并回报 → Lead 实测复核（`git diff --cached --name-only` 6 项、`git show --stat --oneline HEAD`、`git status --porcelain`、全量 pytest）→ 出最终报告
+eta: 无
+team_mode: 启用（docs-bold → task-9 已完成，arch-doc → task-10 已完成，iface-doc → task-11 已完成，report-fix → task-12 提交中；写域不重叠）
+updated_at: 2026-11-08T23:33:00+08:00
+lead_poll_at: 2026-11-08T23:33:00+08:00
+poll_count: 2
+brief_count: 5
 full_count: 0
-teammates: []
+teammates:
+  - id: docs-bold
+    subtask: DCG Join 能力设计.md:207 同步缺列 KeyError
+    status: done
+    last_output_at: 2026-11-08T23:30:47+08:00
+    last_poll_at: 2026-11-08T23:33:00+08:00
+    poll_count: 2
+    retry_count: 0
+    last_error_type: 无
+    context_tokens: 未提供
+    reuse_count: 3
+  - id: arch-doc
+    subtask: DCG 整体设计方案与架构文档.md :162/:818 同步缺列 KeyError
+    status: done
+    last_output_at: 2026-11-08T23:28:14+08:00
+    last_poll_at: 2026-11-08T23:33:00+08:00
+    poll_count: 2
+    retry_count: 0
+    last_error_type: 无
+    context_tokens: 未提供
+    reuse_count: 3
+  - id: iface-doc
+    subtask: JSONata 语法.md:460 同步缺列 KeyError
+    status: done
+    last_output_at: 2026-11-08T23:32:17+08:00
+    last_poll_at: 2026-11-08T23:33:00+08:00
+    poll_count: 2
+    retry_count: 0
+    last_error_type: 无
+    context_tokens: 未提供
+    reuse_count: 3
+  - id: report-fix
+    subtask: task-12 git 提交本轮 6 项文件
+    status: running
+    last_output_at: 2026-11-08T23:33:00+08:00
+    last_poll_at: 2026-11-08T23:33:00+08:00
+    poll_count: 1
+    retry_count: 0
+    last_error_type: 无
+    context_tokens: 未提供
+    reuse_count: 4
 ```

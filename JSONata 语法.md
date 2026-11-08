@@ -457,7 +457,7 @@ print(ns["run"](orders, tables={"rates": rates}))
 
 ### 11.9 semi join / anti join：`output.where` + `$exists`
 
-`semi`（只保留右表命中的左行）和 `anti`（只保留未命中的）都用 `output.where`——逐行布尔表达式，假值或 `undefined` 的行被丢掉：
+`semi`（只保留右表命中的左行）和 `anti`（只保留未命中的）都用 `output.where`——逐行布尔表达式，假值或 `undefined` 的行被丢掉。丢掉的是「求值为假」的行，不是「取不到值」的行——引用不存在的列不会得到 `undefined`，dict 行会抛 `KeyError`，位置数组行用字符串列下标会抛 `TypeError`（要按位置写 `$[1]`）：
 
 ```python
 # semi：只保留 customers 里存在的 cust

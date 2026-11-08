@@ -381,3 +381,113 @@ state｜running
 计数｜poll 7 / brief 6 / full 2（任务内累计）
 归档去向｜本任务状态已在 22:32 被 m05282 规范修正任务按 §1 归档；工作区 PROGRESS.md 现属该规范任务，不再承载本任务
 待用户裁定｜工作区 13 项改动是否提交；JSONata 语法.md:29/:92/:448 三处强调型加粗是否再收一轮
+
+## 2026-11-08T22:47:00+08:00 objective-switch（重建，原文丢失）
+
+* 记录类型｜objective-switch
+* 原 objective｜修正用户 m05433 报的新-1～新-4 四处问题（判定版本字段缺失 / 索引 verify 与 verify.py 不符 / complete 不是合法 state / self-check 未覆盖本版新增格式规则）
+* 原 state｜done（accept 7/7 全勾）
+* 原 step｜四处已落盘并同步 DCG；ver40 14 项判据 0 失败；终报已出
+* 完成项｜fix37/fix38 落盘 5 处：:93 改「可判定验收通过并按 §8 收尾」、report-template 加 `判定版本`、self-check:20 扩到 .md/.py、self-check §1 增「判据互不重复」「计数自洽」、新增 §8 流程与派发 6 行表（原 §8 判定改 §9）；sha16 cd1ecaf0ce2d30dd
+* 切换原因｜用户 m05537 报新-A/新-B/新-C 三处不一致
+* 新 objective｜修正新-A（exception 记录对应块标准与 progress-log-template 冲突）/ 新-B（一一对应过严）/ 新-C（§8 三项缺不适用出口）
+* ETA 变化｜无
+* 团队变化｜无（元任务豁免）
+* state｜done → running
+
+## 2026-11-08T22:52:31+08:00 spec-change（重建，原文丢失）
+
+* 记录类型｜spec-change
+* sha16｜ebfa79bf0576d9e2
+* 变更条目｜修用户 m05537 报的新-A / 新-B / 新-C 三处
+  - temp/progress-log-template.md 记录类型表新增第 4 列「同轮必须已输出的对话块」：scan / progress / final → `### 🟢 进度`；该记录为进入 `waiting_user` 时改 `### ⏸️ 等待用户决策`；exception → `### 🔴 异常汇报`；timed-brief / timed-full / objective-switch / spec-change → 无。同表脚注改为「检查点类记录写入日志的同一轮，必须已在对话输出过上表末列指定的对话块；该块是否计 brief_count 见 AGENTS.md §4。」
+  - temp/self-check.md §8「检查点记录有对话块」：机械做法改为按上表末列核，通过标准改为「每条记录都有对应块；同一轮多个检查点可共享一个块」
+  - temp/self-check.md §8 增「不适用」出口：派发任务书四要素 / 派发前有基线 / 拆细判据三项，本任务未派发子任务时写「不适用」
+  - AGENTS.md §4 术语条：「记录类型与事件映射、以及每类记录同轮必须已输出的对话块：见 progress-log-template.md 的「记录类型」表。」
+  - temp/incident-index.md +3 条来源（47 → 50）
+* 依据｜用户消息原文 m05537（新-A / 新-B / 新-C）
+* 判定影响｜不追溯重判本次变更前已发生的动作
+
+## 2026-11-08T23:00:18+08:00 objective-switch（重建，原文丢失）
+
+* 记录类型｜objective-switch
+* 原 objective｜修正用户 m05537 报的新-A / 新-B / 新-C 三处不一致
+* 原 state｜done（accept 7/7 全勾）
+* 原 step｜三处已落盘并同步 DCG；ver47 17 项判据 0 失败；终报已出
+* 完成项｜fix39 落盘 progress-log-template（第 4 列 + 脚注）/ self-check §8 两项 / AGENTS.md:53 / incident-index +3 条；sha16 ebfa79bf0576d9e2
+* 切换原因｜用户 m05601「收工」后 m05605 提出三项处置指令
+* 新 objective｜处置用户 m05605 三项指令（不提交 git / 删 %TEMP% 两脚本 / 判定「降级模型 1 次」并落盘口径）
+* ETA 变化｜无
+* 团队变化｜成员 fix-join-rename 复用执行 %TEMP% 清理
+* state｜done → running
+## 2026-11-08T23:05:05+08:00 spec-change
+
+* 记录类型｜spec-change
+* sha16｜9fb4829b9c4b8c91
+* 变更条目｜「重派分类：同子任务连续瞬态」口径定案为用户选项 B
+  - AGENTS.md 阈值表「重派分类：同子任务连续瞬态」：`连续瞬态累计重派 1 次，且该次重派使用降级模型` → `每个子任务各自累计重派 1 次（计入重派总上限），且该次重派使用降级模型`
+  - AGENTS.md 重派规则末条：`降级模型指平台提供的更低成本模型档；平台无此能力时按普通重派执行，并在日志注明"无降级模型"。` → `降级模型指平台提供的更低成本模型档。平台无此能力时，「同子任务连续瞬态」不再有单独额度，该子任务按「重派分类上限」的通用额度执行，并在日志注明"无降级模型"。`
+  - temp/team.md §5 表：「同子任务连续瞬态（见 §9）」 → 「同子任务连续瞬态（按子任务各自计；见 §9）」
+* 依据｜用户消息原文「B」（m05646），对应 Lead 在 m05642 列出的口径 B：按子任务各自计 + 计入总上限 + 无降级能力时并入通用额度
+* 判定影响｜不追溯重判本次变更前已发生的重派动作
+
+## 2026-11-08T23:12:00+08:00 objective-switch（另一会话写入，本文件恢复时原样保留）
+
+* 记录类型｜objective-switch
+* 时间｜2026-11-08T23:12:00+08:00
+* 目标验收变化｜原 objective「处置用户 m05605 三项指令（不提交 git / 删 %TEMP% 两脚本 / 判定降级模型 1 次并落盘口径 B）」state=done accept 4/4 → 新 objective「回答用户 m00623 output.where 的限制与适用范围」
+* 完成项｜原任务四项全部完成：工作区保持 5 项未提交；%TEMP%\dcg_commit.py 与 dcg_commit2.py 已删；AGENTS.md 阈值表 + 重派规则末条 + team.md:36 三处按口径 B 落盘；ver52 15 项判据 TOTAL FAILED 0
+* ETA变化｜无
+* 团队变化｜arch-doc 完成 task-6（revision 3，只读核验 output.where）后转 inactive
+* 风险阻塞｜无
+* state｜done → running → done（本轮问答完成）
+* 轮询｜lead_poll_at=2026-11-08T23:12:00+08:00，poll_count=3
+* 本轮累计轮询｜3
+* 静默异常｜无
+* 定时｜否
+* 上报｜无
+* 重派熔断｜无
+* 豁免｜元任务豁免（PROGRESS*.md 落盘）
+
+## 2026-11-08T23:14:00+08:00 事故与恢复记录
+
+* 记录类型｜exception
+* 事故｜`%TEMP%\fin3.py` 自我读写顺序写错，把本文件从 52264 B 截断为 1135 B，且重写内容为 GBK/UTF-8 混淆乱码
+* 影响｜22:47 / 22:52 / 23:00 三段原文丢失（已按摘要重建并标注）；23:05 spec-change 与 23:12 objective-switch 从截断前读到的尾部原样恢复
+* 取证｜`git show HEAD:PROGRESS_LOG.md` = 46074 B / 384 行（止于 22:34 final）；遍历仓库全部 1660 个 blob 搜 `9fb4829b9c4b8c91` 命中 0；index blob 88c6242e… 同为 46074 B；%TEMP% 快照目录无完整副本
+* 处置｜以 HEAD 版本为基底恢复，重建三段并逐段标「重建，原文丢失」
+* 教训｜对同一文件「读取再整体写回」必须先把内容读进变量，禁止在 write 参数里二次 open 同一路径
+
+## 2026-11-08T23:14:30+08:00 objective-switch（归档被另一会话覆盖的 PROGRESS.md）
+
+* 记录类型｜objective-switch
+* 说明｜本会话写 PROGRESS.md 前发现其已被另一会话（成员 arch-doc，task-6）改写为 m00623 output.where 任务，原样归档如下
+* 原 objective｜回答用户 m00623「output.where 没有限制么？非 lookup 也能使用是么」——给出实现出处与实测结论，并列待用户裁定的文档补丁候选
+* 原 state｜done（accept 2/2）
+* 原 step｜问答已完成；两个文档补丁候选已列出，等用户裁定是否派发
+* 风险｜两个会话共用同一 PROGRESS.md，已发生覆盖；需用户指定各会话状态文件
+
+## 2026-11-08T23:14:30+08:00 spec-change
+
+* 记录类型｜spec-change
+* sha16｜53fe10467f6e0aad
+* 变更条目｜修用户 m05695 报的四条 + 一条同源重复
+  - AGENTS.md 重派规则末条：`…不再有单独额度，该子任务按「重派分类上限」的通用额度执行…` → `…不再有独立分类上限，该子任务只受重派总上限约束…`（用户建议读法 B）
+  - temp/incident-index.md：+2 条（`§9 同子任务连续瞬态额度独立计` / `§9 无降级模型处理规则`），50 → 52 条
+  - temp/self-check.md §2 文件名项：`比对 temp/ 实际文件` → `先查 temp/ 实际文件，再查项目根目录实际文件`
+  - temp/progress-template.md：三行处补 `三行属对话格式…三行规则见 AGENTS.md §2`
+  - temp/progress-log-template.md:18：`定时｜类型；距上次分钟；累计简报/完整` → `定时｜按 progress-template.md 进度块的「定时汇报」行填写`
+* 依据｜用户消息原文 m05695（P1-1 / P2-1 / P2-2 / P2-3）
+* 判定影响｜不追溯重判本次变更前已发生的动作
+
+## 2026-11-08T23:28:00+08:00 objective-switch
+
+* 记录类型｜objective-switch
+* 原 objective｜按用户 m00677「修」把 output.where 的两处「文档与实现不一致」补进架构文档与接口文档（缺列是 KeyError 而非 undefined 丢行；裸名 amount 与 $.amount 等价而 $amount 报错）
+* 原 state｜done（accept 4/4）
+* 原 step｜task-7 / task-8 均已完成并验收（4/4 判据通过）
+* 原产物｜`DCG 整体设计方案与架构文档.md` +2/−0（913→915，:819/:820）；`DCG 接口实现细节文档.md` +3/−0（952→955，:489/:490/:491）；三件套 76 passed；全量 2254 passed / 8 skipped
+* 新 objective｜按用户 m00781「一并同步，然后 commit」把 where 语义澄清同步到剩余 4 处同类措辞（task-9 / task-10 / task-11），验收后提交本轮全部文档改动
+* 新 accept｜见 PROGRESS.md（4 条）
+* 依据｜用户消息原文 m00781「一并同步，然后 commit」
+* 判定影响｜原 objective 已完成并归档，不追溯重判；本轮为新增范围（写域从 2 份文档扩到 4 份）

@@ -204,7 +204,7 @@ $lookup($.region, 'rates', 'region', 'rate',
            "expand": "emails"}
 ```
 
-- `where`：逐行布尔表达式，作用在输入行上（`$.` / `$l.` 指当前输入行）；`$r.` 在 `where` 里被编译期拒绝（那里没有右行）。假值与 `undefined` 的行被丢弃。产物里是 `_d=[R for R in _d if (…)]`。
+- `where`：逐行布尔表达式，作用在输入行上（`$.` / `$l.` 指当前输入行）；`$r.` 在 `where` 里被编译期拒绝（那里没有右行）。假值与 `undefined` 的行被丢弃（丢的是「求值为假」的行，不是「取不到值」的行：引用不存在的列不会得到 `undefined`——行是 dict 时抛 `KeyError`，行是位置数组时用字符串列下标抛 `TypeError`，要按位置写 `$[1]`）。产物里是 `_d=[R for R in _d if (…)]`。
 - 旧版本用 `filter` 表示逐行钩子并已废弃，故新键名用 `where`，不复用 `filter`。
 - `expand`：指定一个 `out.fields` 里已声明的字段名。该字段是数组时一行展开成 N 行（其余字段复制），空数组丢弃该行；非数组（含 `null` / 缺失）按单元素保留一行。只允许 `output.shape` 为 `"list"` / `"rows"`。实现是 runtime helper `_xp(rows, col, pos)`：`shape="list"` 的行是位置行，`pos` 指出目标列在行里的下标（编译期由 `_Gen._expand_pos` 算出；单字段扁平形态为 `None`，此时行本身就是该列的值）。
 - 实际顺序：`input.source` → 槽位绑定（`_T` / `_i0…`）→ `output.before` → `output.where` → 行循环（含 `$lookup`）→ shape 组装 → `output.expand` → `output.after`。
