@@ -1,18 +1,18 @@
 # DCG
 
-> **DCG 是一个运行时代码生成器：用 JSON schema + JSONata 子集描述“怎么转”，在 build 期编译成固化的 Python 模块 `gen/<name>.py`，运行期直接运行，无解释器开销。**
+> DCG 是一个运行时代码生成器：用 JSON schema + JSONata 子集描述“怎么转”，在 build 期编译成固化的 Python 模块 `gen/<name>.py`，运行期直接运行，无解释器开销。
 
 | 项 | 环境范围 |
 | --- | --- |
-| Python | **3.8 – 3.15**（`requires-python = ">=3.8"`）。引擎与产物同一下限 |
-| 操作系统 | **Linux x64 / Windows x64 / macOS x64 / macOS arm64**。CI 四个平台实跑：`ubuntu-latest`、`windows-latest`、`macos-15-intel`（x64）、`macos-latest`（arm64） |
-| 第三方依赖 | **无**。引擎与产物都只用标准库（`dependencies = []`） |
+| Python | 3.8 – 3.15（`requires-python = ">=3.8"`）。引擎与产物同一下限 |
+| 操作系统 | Linux x64 / Windows x64 / macOS x64 / macOS arm64。CI 四个平台实跑：`ubuntu-latest`、`windows-latest`、`macos-15-intel`（x64）、`macos-latest`（arm64） |
+| 第三方依赖 | 无。引擎与产物都只用标准库（`dependencies = []`） |
 | 加速后端 | 可选 `dcg/_accel`（Rust，`abi3`）。有预编译产物就直接用，没有或版本不匹配自动退回纯 Python，语义不变 |
 
-- **冻结契约**：[DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>)（schema 规格、表达式语义、公开 API、能力边界、错误信息格式）
-- **设计与取舍**：[DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>)（整体设计方案、架构、关键决策与能力边界）
-- **JSONata 语法**：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 64 个函数 + 263 条可执行语料）
-- **验收与证据**：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在无 C 编译器时 SKIP，不阻塞）
+- 冻结契约：[DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>)（schema 规格、表达式语义、公开 API、能力边界、错误信息格式）
+- 设计与取舍：[DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>)（整体设计方案、架构、关键决策与能力边界）
+- JSONata 语法：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 64 个函数 + 263 条可执行语料）
+- 验收与证据：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在无 C 编译器时 SKIP，不阻塞）
 
 ---
 
@@ -56,7 +56,7 @@ print(ns["run"]([["A-1", 2, 3.5], ["B-2", 1, 10.0]]))   # 跑数据
 print(manifest)
 ```
 
-本文约定的 `# dcg: <schema 名>` 是**文档守护标记**，不是生成器输出的一部分（完整约定见《DCG 整体设计方案与架构文档》§1.1）。别在代码块里新增该标记。
+本文约定的 `# dcg: <schema 名>` 是文档守护标记，不是生成器输出的一部分（完整约定见《DCG 整体设计方案与架构文档》§1.1）。别在代码块里新增该标记。
 
 实跑输出：
 
@@ -74,7 +74,7 @@ def run(_d):
 manifest: {'name': 'order', 'schema_sha1': 'df257bd7158bf9cd964feea8fbfe0e68a464f3b5', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e46fb29e1097676a5c62ed47244153e1101d9f740d0251d24e2247b34c0f5c2b', 'generator_version': '2.2.5.g1', 'runtime_helper_hash': '532b6e743d730bd4', 'lines': 8, 'chars': 118, 'cython': False}
 ```
 
-产物**无条件**把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
+产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
 `build()` 除了 `gen/<name>.py` 还会写一份并排的 `gen/<name>.manifest.json`，内容与返回值逐字相同。
 
 命令行等价物（`-m dcg.build`；加 `--stdout` 只打印源码、不落盘；`-m dcg.codegen` 是同一个入口，
@@ -89,7 +89,7 @@ lines: 10
 chars: 210
 ```
 
-> 这一组数字对应的是 `examples/flight.json` 这个 **`shape:"list"` 的小 schema**（9 个字段、无 helper）。
+> 这一组数字对应的是 `examples/flight.json` 这个 `shape:"list"` 的小 schema（9 个字段、无 helper）。
 
 `build()` 返回的 manifest 键（三份文档共用同一张表，契约 §4.1）：
 
@@ -99,17 +99,17 @@ chars: 210
 | `schema_sha1` | 规范化 schema 的 sha1（这次生成是从哪份输入来的） |
 | `artifact` | 产物路径 `<out>/gen/<name>.py` |
 | `trace_artifact` | trace 产物路径；`trace=false` 时为 `None` |
-| `artifact_sha256` | 产物**字节**的 sha256（交付后校验落盘内容没被改过） |
+| `artifact_sha256` | 产物字节的 sha256（交付后校验落盘内容没被改过） |
 | `generator_version` | 生成器版本 `<dcg 版本>.g1`（版本变了 ⇒ 产物语义可能变，旧产物要重生成） |
 | `runtime_helper_hash` | `dcg.runtime` helper 的指纹（产物实际跑的是运行期 helper，这个值变了就说明语义来源变了） |
-| `lines` / `chars` | 产物行数 / 字符数（**报告项，不是门禁**） |
-| `cython` | 恒为 `False`：`build()` 只落 `.py` 产物，没有 Cython 版本；Cython 形态只能由 `generate(cython=True)` 直接取源码。实测编译成 C 扩展**无稳定加速**（13 项 `cy/py` 中位数 1.02×，仅行容器负载约 1.4×；验收报告 §5.4） |
+| `lines` / `chars` | 产物行数 / 字符数（报告项，不是门禁） |
+| `cython` | 恒为 `False`：`build()` 只落 `.py` 产物，没有 Cython 版本；Cython 形态只能由 `generate(cython=True)` 直接取源码。实测编译成 C 扩展无稳定加速（13 项 `cy/py` 中位数 1.02×，仅行容器负载约 1.4×；验收报告 §5.4） |
 
 目标文件已存在且内容不同时，必须显式 `overwrite=True`，否则 `SchemaError`（防静默覆盖）。
 
 ## 1. 适配场景
 
-**适合**：任意「一种数据结构 → 另一种数据结构」的固定规则转换——扁平行、嵌套行、按行分组的多产物、字段改名与重组、按表达式取值。**不适合**：规则要运行期才定的场景，形态与表达式在 build 期固化。
+适合：任意「一种数据结构 → 另一种数据结构」的固定规则转换——扁平行、嵌套行、按行分组的多产物、字段改名与重组、按表达式取值。不适合：规则要运行期才定的场景，形态与表达式在 build 期固化。
 
 ---
 
@@ -136,20 +136,20 @@ chars: 210
 `output` 的规范化结果（`dcg.validate()` 会把 schema 转成这个形状）：
 
 ```text
-output:{} 规范化后:        {'shape': 'list', 'before': None, 'after': None, 'trace': False}
+output:{} 规范化后:        {'shape': 'list', 'before': None, 'after': None, 'trace': False, 'where': None, 'expand': None}
 ```
 
 ### 2.1 取值三键：`value` / `const` / `expr`（恰好一个）
 
 | 键 | 含义 | 例 | 编译期行为 |
 | --- | --- | --- | --- |
-| `value` | 行内**路径** | `"$.0"`、`"$.a.b"`、`"$.5.a.1"` | 常量链折叠：`R[0]`、`R['a']['b']` |
+| `value` | 行内路径 | `"$.0"`、`"$.a.b"`、`"$.5.a.1"` | 常量链折叠：`R[0]`、`R['a']['b']` |
 | `const` | 常量 | `42`、`"x"`、`[1,2]` | 原样进产物 |
 | `expr` | 表达式（JSONata，可含反引号内联 Python） | `"qty * price"`、`` "`len($.1)`" `` | 逐行编译成内联表达式 |
 
-> **列表元素类型（可选键 `itype`）**：`type:"list"` 的字段可以加 `"itype": "int64"`（八选一）声明**元素**类型，从而让 `$map`/`$filter` 回调里的算术/比较发裸代码：`[v for v in xs if (v>1)]`、`[(v*2) for v in xs]`，每元素省一次 helper 调用。它是**声明式承诺**——数据里出现 `null` 或别的类型时裸运算直接抛 `TypeError`（与 required 字段缺键同类，不静默兜底）。不写就表示元素类型未知。详见《DCG 接口实现细节文档》§2.3。
+> 列表元素类型（可选键 `itype`）：`type:"list"` 的字段可以加 `"itype": "int64"`（八选一）声明元素类型，从而让 `$map`/`$filter` 回调里的算术/比较发裸代码：`[v for v in xs if (v>1)]`、`[(v*2) for v in xs]`，每元素省一次 helper 调用。它是声明式承诺——数据里出现 `null` 或别的类型时裸运算直接抛 `TypeError`（与 required 字段缺键同类，不静默兜底）。不写就表示元素类型未知。详见《DCG 接口实现细节文档》§2.3。
 
-三键互斥是**校验期强制**的：
+三键互斥是校验期强制的：
 
 ```text
 SchemaError: out.fields.a: value/const/expr 必须恰好提供一个（给了 2 个: value、const）
@@ -172,7 +172,7 @@ run([[1],[2]]):        [[1, 42, 43], [2, 42, 43]]
 ### 2.2 `type` 是声明，不是转换
 
 `type` 只用于编译期选路（裸运算/内建调用能否内联、`$string` 能否内联、运算走裸代码还是
-helper）；**它不决定是否生成 undefined 守卫——守卫只由 `optional` / `default` 决定**，也不插入任何运行时转换，要转换请在表达式里写出来（`int($.x)`）。
+helper）；它不决定是否生成 undefined 守卫——守卫只由 `optional` / `default` 决定，也不插入任何运行时转换，要转换请在表达式里写出来（`int($.x)`）。
 八种类型的产物与结果见 §2.7；`cython=True` 时局部量一律 `cdef object`，与声明的 type 无关。
 
 ```text
@@ -182,20 +182,20 @@ run([[123,'abc']]): [[123, 'abc']]
 
 ### 2.3 `optional` / `default`：undefined 的两种处置
 
-**是否兜底由你决定，默认不兜底**。产物按下面**四档读值口径**取值，自上而下命中即定（`default` 最优先，然后看 `optional`，最后看 `type` 决定安全链形态 `.get` 还是 `_ix_get`；**`.get` 快链只对纯名字段路径成立**，含整数下标的路径整条走 `_ix_get`；完整口径见接口文档 §4.4）：
+是否兜底由你决定，默认不兜底。产物按下面四档读值口径取值，自上而下命中即定（`default` 最优先，然后看 `optional`，最后看 `type` 决定安全链形态 `.get` 还是 `_ix_get`；`.get` 快链只对纯名字段路径成立，含整数下标的路径整条走 `_ix_get`；完整口径见接口文档 §4.4）：
 
 | 情形 | 产物形态 | 缺数据时 |
 |---|---|---|
-| 带 `default`（**无论有无 `optional`、无论 `type`**） | `_df(_ix_get(...), <default>)` | `undefined` → **默认值** |
-| 不写 `optional` 且不写 `default`（具体 `type` 与 `any` 同形） | 裸链 `R['a']['b']` / `R['zz']` | **抛 `KeyError`/`IndexError`** |
-| 写 `optional`，声明了具体 `type`（**纯名字段路径**） | `R.get('a',_U).get('b',_U)` | `undefined` → 该字段落成 `None` |
+| 带 `default`（无论有无 `optional`、无论 `type`） | `_df(_ix_get(...), <default>)` | `undefined` → 默认值 |
+| 不写 `optional` 且不写 `default`（具体 `type` 与 `any` 同形） | 裸链 `R['a']['b']` / `R['zz']` | 抛 `KeyError`/`IndexError` |
+| 写 `optional`，声明了具体 `type`（纯名字段路径） | `R.get('a',_U).get('b',_U)` | `undefined` → 该字段落成 `None` |
 | 写 `optional`，`type: "any"` | `_ix_get(_ix_get(R,'a'),'b')` | `undefined` → 该字段落成 `None` |
 
 落值形态随字段形态：`list` 行 / `dict` / `rows` 字段落 `None`；`type:"object"` 嵌套字段丢弃该键；`type:"list"` 位置行落 `None` 保位。`value` 与 `expr` 同形。
 
 `optional` 的安全链有两种形态：
 
-* 类型可判定**且路径是纯名字段** → `dict.get(k, _U)` 链。中间层存在但不是字典（`null`/标量/数组）时抛 `AttributeError`，不额外兜底 —— 这是选择性的边界。
+* 类型可判定且路径是纯名字段 → `dict.get(k, _U)` 链。中间层存在但不是字典（`null`/标量/数组）时抛 `AttributeError`，不额外兜底 —— 这是选择性的边界。
 * `type: "any"` → `_ix_get` 链，完全 undefined 安全，中间层是 `null`/标量也不抛。
 
 （为什么这样分档、两种链差多少，见 [DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>) §7.5。）
@@ -236,7 +236,7 @@ run([{'n': 5,'x': 8}]): [[5, 8]]
 | 嵌套具名对象 | `{"type":"object","fields":{...}}` | 带键的 dict |
 | 嵌套位置行 | `{"type":"list","fields":{...}}` | 按字段声明顺序的 list，undefined 落 `None` 保位 |
 
-`fields` 只能配 `type:"object"` 或 `type:"list"`，且不能是空对象。不带 `fields` 的列表字段**必须**用
+`fields` 只能配 `type:"object"` 或 `type:"list"`，且不能是空对象。不带 `fields` 的列表字段必须用
 `value` / `expr` 给出来源（如 `{"type":"list","value":"$.tags"}`）；只写 `{"type":"list"}` 不是合法
 schema（`SchemaError: value/const/expr 必须恰好提供一个`）。
 
@@ -261,7 +261,7 @@ def run(_d):
 run([['n1', 7, ['x','y']]]):   [[{'name': 'n1', 'age': 7}, ['x', 'y']]]
 ```
 
-嵌套 `fields` 是**独立作用域**：同层字段可按裸名互相引用（前向引用合法），内层可引用外层，
+嵌套 `fields` 是独立作用域：同层字段可按裸名互相引用（前向引用合法），内层可引用外层，
 内层同名字段遮蔽外层，外层看不到内层名字；成环报在本层路径上。
 
 内层引用外层：外层字段在产物里就是局部变量，内层直接写裸名即可：
@@ -376,7 +376,7 @@ SchemaError: out.fields.who.fields: 只有 type 为 "object" 或 "list" 才能�
 
 ### 2.5 数组：直接用 `value` / `expr` 给出
 
-数组**不在 schema 里逐元素重建**，也不需要声明元素类型：整个列表由 `value` 引用或由 `expr` 算出，
+数组不在 schema 里逐元素重建，也不需要声明元素类型：整个列表由 `value` 引用或由 `expr` 算出，
 然后原样传出。要换元素、换顺序、过滤，写在表达式里：
 
 ```json
@@ -389,7 +389,7 @@ SchemaError: out.fields.who.fields: 只有 type 为 "object" 或 "list" 才能�
 "tags": {"type":"list","items":{"type":"str"}}  -> SchemaError: out.fields.tags: 未知键: items
 ```
 
-schema 里没有 `items` 这个键，写它会报「未知键」；只想声明列表**元素类型**（不描述结构）用 `itype`，见 §2.1。
+schema 里没有 `items` 这个键，写它会报「未知键」；只想声明列表元素类型（不描述结构）用 `itype`，见 §2.1。
 
 ### 2.6 schema 就是输出契约
 
@@ -512,20 +512,20 @@ def run(_d):
 | `$` | 当前行（整个行对象） | `value: "$"` → `_c([R])` |
 | `$.名` / `$.数字` | 路径取字段（`.`） | `$.sku` → `R['sku']`；`$.5.a.1` → `R[5]['a'][1]` |
 | `名称` | 裸标识符 = 已声明字段 | `qty * price` → `(qty*price)` |
-| `$.名[下标]` | 动态下标（下标是字段或表达式） | 两层判定：①**字段级** `optional`/`default` 决定下标访问——承载该下标的字段声明了 `optional`/`default` 时，整个下标访问走 `_ix_get(base, idx)`（基座同样走 `_ix_get`，**不走 `.get` 快链**）；required 字段内联裸下标 `R['a'][i]`（越界/缺键/类型不符即真实异常）；②`idx` 写裸名 `i` 时行首按字段绑定（`i=R['i']`），写路径 `$.i` 时发 `R['i']`（在 `_ix_get` 里是 `_ix_get(R,'i')`）。`$i` 是变量形态，构建期报 `SchemaError` |
-| `$函数名(...)` | JSONata 函数调用（A/B/C 三类去重共 64 个，见 §3.4），路径读值类型不可证 → `_up(R['sku'])`；同一路径多处引用**且所在位置有行首语句**（`shape:"list"` 的行循环）时行首绑定 `_sku` 后发 `_up(_sku)`（`shape:"rows"` 整行压成一条推导式，没有行首语句可落）；裸名声明具体 `type` 才发内建方法 `sku.upper()`，声明 `any` 发 `_up(sku)` | `$sum($.xs)` → `_sm(R['xs'])`；裸名 `xs`（`type:"list"`）→ `_sm(xs)`；`$count` 等**可证类型**的函数才内联：`$count` 裸名 list 且 required → `len(xs)`，路径/any/optional → `_ct(...)`；`$length` 裸名 str → `len(...)`；`$uppercase` 裸名 str → `.upper()` |
+| `$.名[下标]` | 动态下标（下标是字段或表达式） | 两层判定：①字段级 `optional`/`default` 决定下标访问——承载该下标的字段声明了 `optional`/`default` 时，整个下标访问走 `_ix_get(base, idx)`（基座同样走 `_ix_get`，不走 `.get` 快链）；required 字段内联裸下标 `R['a'][i]`（越界/缺键/类型不符即真实异常）；②`idx` 写裸名 `i` 时行首按字段绑定（`i=R['i']`），写路径 `$.i` 时发 `R['i']`（在 `_ix_get` 里是 `_ix_get(R,'i')`）。`$i` 是变量形态，构建期报 `SchemaError` |
+| `$函数名(...)` | JSONata 函数调用（A/B/C 三类去重共 64 个，见 §3.4），路径读值类型不可证 → `_up(R['sku'])`；同一路径多处引用且所在位置有行首语句（`shape:"list"` 的行循环）时行首绑定 `_sku` 后发 `_up(_sku)`（`shape:"rows"` 整行压成一条推导式，没有行首语句可落）；裸名声明具体 `type` 才发内建方法 `sku.upper()`，声明 `any` 发 `_up(sku)` | `$sum($.xs)` → `_sm(R['xs'])`；裸名 `xs`（`type:"list"`）→ `_sm(xs)`；`$count` 等可证类型的函数才内联：`$count` 裸名 list 且 required → `len(xs)`，路径/any/optional → `_ct(...)`；`$length` 裸名 str → `len(...)`；`$uppercase` 裸名 str → `.upper()` |
 | `function($x){ ... }` | 函数字面量（只作为 B 类高阶函数的回调） | `$map($.xs, function($x){ $x * 2 })` → `[_ml(x,2) for x in r['xs']]`（未用 `$position()`；使用 `$position()` 时才发 `_mp(..., lambda x,i: ...)`） |
 | `` `...` `` | 反引号：内联 Python 表达式 | `` `str($.5.a.1) + str(hourB)` `` |
 | `#` / `@` / `~>` / `..` / 正则 / `^` / `\|...\|` / `{k:v}` / `$eval` / `$$` | 位置绑定、join 绑定、变换、范围、正则、排序、分组、运行期求值、整篇文档根 | 一律 `Unsupported`（DCG 接口实现细节文档 §3.9）；`$$` 在 jx 编译层就拒绝 |
 
-逐行函数白名单（DCG 接口实现细节文档 §3.4）摘要见 §3.4；三类函数共 64 个（A 类行内 55 / B 类高阶 6 / C 类非确定 4；`$sort` 同属 A/B，**去重后 55+6+4−1=64**），全部在 `dcg/jx/policy.py` 里按名字归类。其中 `$indexOf(str, sub)` 返回子串首次出现的字符位置（0 起）、找不到返回 `-1`，左侧不是字符串或任一侧是 undefined/null 时返回 undefined。它与动态下标是两件事：`$.a[b]` 在产物里直接发 `R['a'][b]`（`b` 是已声明字段）。
+逐行函数白名单（DCG 接口实现细节文档 §3.4）摘要见 §3.4；三类函数共 64 个（A 类行内 55 / B 类高阶 6 / C 类非确定 4；`$sort` 同属 A/B，去重后 55+6+4−1=64），全部在 `dcg/jx/policy.py` 里按名字归类。其中 `$indexOf(str, sub)` 返回子串首次出现的字符位置（0 起）、找不到返回 `-1`，左侧不是字符串或任一侧是 undefined/null 时返回 undefined。它与动态下标是两件事：`$.a[b]` 在产物里直接发 `R['a'][b]`（`b` 是已声明字段）。
 
 ### 3.2 反引号内联 Python
 
-- 内容必须是**单个 Python 表达式**（`ast.parse(mode="eval")` 校验，编译期只 `parse` 不 `exec`）。
-- 段内可用 `$.` 链（**任意深度**，如 `$.a.b.c.d`）与裸字段名（裸名必须是本 schema 已声明字段）。
+- 内容必须是单个 Python 表达式（`ast.parse(mode="eval")` 校验，编译期只 `parse` 不 `exec`）。
+- 段内可用 `$.` 链（任意深度，如 `$.a.b.c.d`）与裸字段名（裸名必须是本 schema 已声明字段）。
 - 字符串字面量里的裸名不会被当成字段（`` `'hourB' + str($.5.a.1)` `` 只登记 `5.a.1`）。
-- `__import__` / `open` 之类**不会被拦**——这是能力，也是风险（见 §6）。
+- `__import__` / `open` 之类不会被拦——这是能力，也是风险（见 §6）。
 
 ```text
 compile_expr('`__import__("os").getcwd()`') -> ('py', '__import__("os").getcwd()', [], (1, 1))
@@ -554,7 +554,7 @@ def run(_d):
 run([{'a': {'b': {'c': {'d': 41}}}}])   # -> [[41]]
 ```
 
-`py{ ... }` 是**语句块**形式（可写多条语句、在 build 期展开成独立函数）；块内局部变量必须用
+`py{ ... }` 是语句块形式（可写多条语句、在 build 期展开成独立函数）；块内局部变量必须用
 `let NAME = EXPR;` 声明，结尾 `return` 整个块的值：
 
 ```text
@@ -571,7 +571,7 @@ def run(_d):
 run([{'x':1}]):        [[6]]
 ```
 
-块内的裸 `$` 是**当前行本身**（`before`/`after` 钩子里则是那份全量数据）；`_pyN` 是模块级函数，
+块内的裸 `$` 是当前行本身（`before`/`after` 钩子里则是那份全量数据）；`_pyN` 是模块级函数，
 所以它走形参：
 
 ```text
@@ -588,7 +588,7 @@ expr: py{ let t = `$`; return t + 10 }
   return _o
 ```
 
-`$x` 与 `$$` 的区别：`$$`（整篇文档根）在 **编译层**报 `Unsupported`；`$x` / `$i` 是**变量引用**，编成 `var` 节点后在**生成器层**报 `SchemaError: 行模式没有变量作用域`（唯一合法的变量是回调 `function($x){…}` 的形参）。两者都只在 build 期抛出。要取本行字段 `i` 请写裸名 `i` 或 `$.i`。
+`$x` 与 `$$` 的区别：`$$`（整篇文档根）在编译层报 `Unsupported`；`$x` / `$i` 是变量引用，编成 `var` 节点后在生成器层报 `SchemaError: 行模式没有变量作用域`（唯一合法的变量是回调 `function($x){…}` 的形参）。两者都只在 build 期抛出。要取本行字段 `i` 请写裸名 `i` 或 `$.i`。
 
 ### 3.3 完整表达式示例
 
@@ -613,7 +613,7 @@ C 类非确定函数:              ['$millis', '$now', '$random', '$shuffle']
 永久拒绝构造:                ['bind_join', 'bind_pos', 'eval', 'group', 'path', 'range', 'reduce', 'regex', 'sort', 'transform']
 ```
 
-这 10 个键与 `dcg.jx.policy.STRUCTURAL` 一一对应。展开成现象是 **13 条**（同一键可能对应多条，例如 `{...}` 在路径阶段与分组位置是两种），逐条见 `JSONata 语法.md` §16.2。键名：`eval` / `range` / `regex` / `bind_pos` / `bind_join` / `sort` / `transform` / `reduce` / `group` / `path`。`$$` 不在这 10 项内：它在 jx 编译层就报 `Unsupported`（见 §3.1 符号表末行）。
+这 10 个键与 `dcg.jx.policy.STRUCTURAL` 一一对应。展开成现象是 13 条（同一键可能对应多条，例如 `{...}` 在路径阶段与分组位置是两种），逐条见 `JSONata 语法.md` §16.2。键名：`eval` / `range` / `regex` / `bind_pos` / `bind_join` / `sort` / `transform` / `reduce` / `group` / `path`。`$$` 不在这 10 项内：它在 jx 编译层就报 `Unsupported`（见 §3.1 符号表末行）。
 
 拒绝消息带列号，不降级；表中是 `str(e)` 原文（不含类名前缀）：
 
@@ -643,7 +643,7 @@ r.fn('$inc', lambda x: x + 1); compile_expr('$inc($.0)', registry=r)
 
 ### 3.5 批量 / 高阶函数（A/B 类）：编译期展开成推导式或回调
 
-`function($x){...}` 在编译期**展开成推导式或回调**——没用 `$position()` 时发列表推导式（`[_ml(x,2) for x in r['xs']]`），用了 `$position()` 才发 `_mp(..., lambda x,i: ...)`；`$reduce`/`$sort` 等发具名回调参数。运行期没有解释器，开销是每元素一次 Python 级调用（性能口径见验收报告）。函数体内还可以写 `py{}` 多语句块（块内只读原始行、不能引用回调参数），示例见 `JSONata 语法.md` §12。
+`function($x){...}` 在编译期展开成推导式或回调——没用 `$position()` 时发列表推导式（`[_ml(x,2) for x in r['xs']]`），用了 `$position()` 才发 `_mp(..., lambda x,i: ...)`；`$reduce`/`$sort` 等发具名回调参数。运行期没有解释器，开销是每元素一次 Python 级调用（性能口径见验收报告）。函数体内还可以写 `py{}` 多语句块（块内只读原始行、不能引用回调参数），示例见 `JSONata 语法.md` §12。
 
 ```python
 schema = {
@@ -680,7 +680,7 @@ run:                   [{'total': 6, 'doubled': [2, 4, 6], 'big': [3], 'top': 3,
 
 ### 3.6 非确定函数：结果不可复现，产物字节可复现
 
-`$now / $millis / $random / $shuffle` 从运行期注入的时钟与随机源取值，**不用环境变量开开关**；
+`$now / $millis / $random / $shuffle` 从运行期注入的时钟与随机源取值，不用环境变量开开关；
 替换成固定源后，同一份产物可以复跑出确定结果（性能/证据场景这么做）：
 
 ```python
@@ -710,7 +710,7 @@ run:                   [[1700000000000, 0.5, [3, 2, 1]]]
 | 整行对象 | `value: "$"` | `_c([R])` | — |
 | 动态下标（required） | `expr: "$.xs[i]"`（`i` 是另一字段） | `R['xs'][i]`（越界/缺键/类型不符 = 真实异常） | `run([{'xs':[10,20,30],'i':1}])` → `[[[10, 20, 30], 1, 20]]` |
 | 动态下标（两层判定） | `expr: "$.xs[i]"` + `xs` 声明 `optional: true` | 层①字段级 `optional`/`default` 决定下标访问：required 字段内联裸下标 `R['xs'][i]`，optional/default 字段走 `_ix_get(base, idx)`；层②基座自身 optional/type 决定基座读法：required → 裸链，optional + 具体 type → `R.get('xs',_U)` 快链 + 守卫，optional + any → `_ix_get` + 守卫；基座是 `$.` 路径时无声明可依、一律 `_ix_get` 链 | 缺 `xs` 且表达式字段也 `optional` → `None`（实测 `[[None, 1, None]]`）；越界同样落 `None`；否则抛 `TypeError` / `IndexError` |
-| 缺失路径 | `value: "$.zz"` **+ `optional: true`**（`type: "any"`）或表达式里的 `$.zz` | `_ix_get(R,'zz')` + `None if _t1 is _U else _t1` | `[[{'a': 1}, False, None]]`（`$exists` 在守卫之前探测，见不到这个键 → `False`；字段值本身落 `None`。不写 `optional` 就是裸链 `R['zz']`，缺键抛 `KeyError`） |
+| 缺失路径 | `value: "$.zz"` + `optional: true`（`type: "any"`）或表达式里的 `$.zz` | `_ix_get(R,'zz')` + `None if _t1 is _U else _t1` | `[[{'a': 1}, False, None]]`（`$exists` 在守卫之前探测，见不到这个键 → `False`；字段值本身落 `None`。不写 `optional` 就是裸链 `R['zz']`，缺键抛 `KeyError`） |
 
 动态下标 + 行对象的完整产物（基座 `xs` 为 required 的 `type:"list"`，`i` 为 `int64`）：
 
@@ -732,7 +732,7 @@ run([{'xs':[10,20,30],'i':1}]): [[[10, 20, 30], 1, 20]]
 
 ## 4. 输出形态
 
-`output.shape` 四选一，**编译期固定**（D8）。同一个 2 字段 schema + `[['A-1',2],['B-2',1]]`
+`output.shape` 四选一，编译期固定（D8）。同一个 2 字段 schema + `[['A-1',2],['B-2',1]]`
 （四个 `shape` 与 `before` / `after` / `trace` / `input.source` 的完整组合见 §4.4）：
 
 | `shape` | 返回 | 实跑结果 |
@@ -755,11 +755,11 @@ def run(_d):
  return {k:[r[i]for r in _o]for i,k in enumerate(['sku','qty'])}
 ```
 
-`output` 只有四个键：`shape` / `before` / `after` / `trace`。取第一行直接 `run(...)[0]`。
+`output` 有六个键：`shape` / `before` / `after` / `trace` / `where` / `expand`（后两个的用法见 §5.4 / §5.5）。取第一行直接 `run(...)[0]`。
 
 ### 4.1 `before` / `after`：数据级前处理与后处理
 
-两个键是**整体数据 → 新数据**的转换钩子，每个都**只求值一次**，不在循环里逐行跑：
+两个键是**整体数据 → 新数据**的转换钩子，每个都只求值一次，不在循环里逐行跑：
 
 ```text
 def run(_d):
@@ -768,11 +768,11 @@ def run(_d):
   return _ha(<after>(...))  # 2. 结果组装之后：拿到全量结果，返回的数据替换返回值
 ```
 
-- `before` 收到的参数是**经 `input.source` 定位后的全量数据**；它返回的数据替换输入数据，
+- `before` 收到的参数是经 `input.source` 定位后的全量数据；它返回的数据替换输入数据，
   之后的行循环遍历的就是它。
-- `after` 收到的参数是**全量处理后的结果**（已经套用完 `shape`）；它返回的数据替换返回值。
-- 两者都是**可选**的，不写就是原样透传。
-- **钩子里的路径读法分两种，不要混写**：`"= <JSONata 表达式>"` 里的 `$.a` 走安全取值（发 `_ix_get(D,'a')`，缺键得 undefined）；`py{}` 块里**没有** JSONata 那层保护，`$.链` 作为 `_pyN` 形参传入、调用处是 `D['a']` 裸下标，缺键直接抛 `KeyError`（要容错请在块内自己写 `D.get('a')`）。`@pkg.mod.fn` 是**外部函数**：产物里只有 `_d=_hb(_h0(_d))`，它收到整份数据，内部怎么取值由函数自己决定，不经过 DCG 的路径展开。
+- `after` 收到的参数是全量处理后的结果（已经套用完 `shape`）；它返回的数据替换返回值。
+- 两者都是可选的，不写就是原样透传。
+- 钩子里的路径读法分两种，不要混写：`"= <JSONata 表达式>"` 里的 `$.a` 走安全取值（发 `_ix_get(D,'a')`，缺键得 undefined）；`py{}` 块里**没有** JSONata 那层保护，`$.链` 作为 `_pyN` 形参传入、调用处是 `D['a']` 裸下标，缺键直接抛 `KeyError`（要容错请在块内自己写 `D.get('a')`）。`@pkg.mod.fn` 是外部函数：产物里只有 `_d=_hb(_h0(_d))`，它收到整份数据，内部怎么取值由函数自己决定，不经过 DCG 的路径展开。
 
 值的写法：
 
@@ -808,7 +808,7 @@ def run(_d):
 run({"rows": [[9, 8], [7, 6]]})   # -> [[9], [7]]
 ```
 
-表达式里的**裸 `$` 就是全量数据本身**（不是某一行），所以 `$.rows` 取的是输入的 `rows` 键。
+表达式里的裸 `$` 就是全量数据本身（不是某一行），所以 `$.rows` 取的是输入的 `rows` 键。
 钩子被包成 `_hb((lambda D: ...)(_d))`：形参叫 `D` 而不是 `R`，因为它拿到的不是行。
 
 高阶函数同样可用——下面是按每行首元素排序（比较器返回 `true` 表示交换）：
@@ -850,7 +850,7 @@ def run(_d):
 run({"rows": [[1, 0], [2, 0], [3, 0]]})   # -> [[2], [3]]
 ```
 
-**块内也可以直接写裸 `$`** —— 它就是那份全量数据本身，不必先 `let rows = $.rows`：
+块内也可以直接写裸 `$` —— 它就是那份全量数据本身，不必先 `let rows = $.rows`：
 
 ```text
 {"name": "b2d",
@@ -874,7 +874,7 @@ def run(_d):
 run([[1, 0], [2, 0], [3, 0]]) -> [[2], [3]]
 ```
 
-`_pyN` 是模块级函数，看不到 `run()` 里的局部名，所以裸 `$` **走形参**：块里出现裸 `$` 时，
+`_pyN` 是模块级函数，看不到 `run()` 里的局部名，所以裸 `$` 走形参：块里出现裸 `$` 时，
 该块末尾多接一个形参，调用处传 `D`（行内块传 `R`）。
 块里也支持反引号段，段内 `$` 与块内 `$` 同义：
 
@@ -892,19 +892,19 @@ py{} 的完整语法见《DCG 接口实现细节文档》§3.8。也能直接用
 
 #### 4.1.3 `after`：结果组装之后再动一次
 
-`after` 拿到的是**形状已套用**的全量结果，可以改写成任意返回结构：
+`after` 拿到的是形状已套用的全量结果，可以改写成任意返回结构：
 
-> ⚠️ **`$` 在 `after` 里代表什么，取决于 `output.shape`** —— 这是最容易踩的一处：
+> ⚠️ `$` 在 `after` 里代表什么，取决于 `output.shape` —— 这是最容易踩的一处：
 >
 > | `output.shape` | `after` 里 `$` 是 | `$count($)` 得到 |
 > | --- | --- | --- |
-> | `list` | 行数组 `[[..], [..]]` | **行数**（正确） |
+> | `list` | 行数组 `[[..], [..]]` | 行数（正确） |
 > | `index` | `{0: [..], 1: [..]}` | 恒为 1（一个对象算一个值） |
-> | `rows` | `[{..}, {..}]` | **行数** |
-> | `dict` | 列字典 `{'v': [..]}` | **恒为 1**（同上） |
+> | `rows` | `[{..}, {..}]` | 行数 |
+> | `dict` | 列字典 `{'v': [..]}` | 恒为 1（同上） |
 >
 > 想在 `dict` 形状下数行数，要取一列：`$count($.v)`（`index` 形状同样取不到 `.v`）。
-> `$merge([$, {...}])` 只对**对象**有意义 —— `shape: "list"` 时 `$` 是数组，
+> `$merge([$, {...}])` 只对对象有意义 —— `shape: "list"` 时 `$` 是数组，
 > `$merge` 返回 undefined，被 `after` 的返回值守卫拦下（`TypeError`）。
 > 数组形状下再包一层请直接写对象：`{'n': $count($), 'rows': $}`（见下例）。
 
@@ -949,8 +949,8 @@ run([[1, 0], [2, 0], [3, 0]])   # -> {'n': 2}
 
 #### 4.1.5 外部函数形态
 
-`before` / `after` 写 `@pkg.mod.fn` 时，产物头部按 qualname 解析一次、**整批调用一次**。
-函数名可以带类名（`pkg.mod.Class.method`），所以产物不按最后一个点切模块，而是**按 qualname 从长到短试模块地址**：
+`before` / `after` 写 `@pkg.mod.fn` 时，产物头部按 qualname 解析一次、整批调用一次。
+函数名可以带类名（`pkg.mod.Class.method`），所以产物不按最后一个点切模块，而是按 qualname 从长到短试模块地址：
 先试 `pkg.mod.Class`、再试 `pkg.mod`、…、最后 `pkg`，第一个 `import` 成功的片段当模块，其余段逐级 `getattr`；
 全部切法都失败才抛 `ImportError: 钩子函数不可导入: <qualname>`（与 `Registry` 注册函数的 `_x` 分派器同一套算法）：
 
@@ -993,7 +993,7 @@ def run(_d):
 
 ### 4.2 `trace`
 
-`output.trace=true` 时，**`build()` 额外写一个独立调试产物** `gen/<name>.trace.py`（全局 `TRACE` 追加
+`output.trace=true` 时，`build()` 额外写一个独立调试产物 `gen/<name>.trace.py`（全局 `TRACE` 追加
 `(原始行, 输出行)`），正式产物与 `trace=false` **逐字节相同**：
 
 ```text
@@ -1015,7 +1015,7 @@ TRACE:                 [(['A-1'], [1]), (['B-2'], [1])]
 
 ### 4.3 `input.source`
 
-`input.source` 是**行集合在输入数据里的路径**，语法与字段 `value` 完全一样。写 `"$.index"`
+`input.source` 是行集合在输入数据里的路径，语法与字段 `value` 完全一样。写 `"$.index"`
 就让产物在开头解包一层，写 `"$.a.b"` 就取 `data['a']['b']`：
 
 ```text
@@ -1026,7 +1026,7 @@ input.source="$.a.b"   产物: def run(_d): / _d=_d['a']['b'] / ...
 run({'a':{'b':[['a'],['b']]}}): [['a'], ['b']]
 ```
 
-这条路径是 **schema 声明的固定结构**，所以产物用**裸下标**取、缺键直接 `KeyError`；
+这条路径是 schema 声明的固定结构，所以产物用裸下标取、缺键直接 `KeyError`；
 不写这个键（或写 `"$"`）则整份输入就是行集合，产物连这一行都不生成。
 
 ### 4.4 组合矩阵：同一份 schema，把四个开关组合跑全
@@ -1110,13 +1110,13 @@ def run(_d):
 
 ## 5. 表连接（`$lookup`）
 
-`$lookup` 是 2.2.3 起唯一的**表连接**入口：把左表每一行按键到右表取列/取整行/取一组，索引在运行期**一次建好**，行循环里只剩字典查找。设计取舍见 [DCG Join 能力设计.md](<DCG Join 能力设计.md>)，逐参数语法见 [JSONata 语法.md](<JSONata 语法.md>) §11。
+`$lookup` 是 2.2.3 起唯一的表连接入口：把左表每一行按键到右表取列/取整行/取一组，索引在运行期一次建好，行循环里只剩字典查找。设计取舍见 [DCG Join 能力设计.md](<DCG Join 能力设计.md>)，逐参数语法见 [JSONata 语法.md](<JSONata 语法.md>) §11。
 
-> **两参 `$lookup(o, k)`（对象取键）已在 2.2.3 移除。** 取对象字段请直接写 `$.path` / `$.a.b`；`$lookup` 只服务表连接。
+> 两参 `$lookup(o, k)`（对象取键）已在 2.2.3 移除。 取对象字段请直接写 `$.path` / `$.a.b`；`$lookup` 只服务表连接。
 
 ### 5.1 场景
 
-订单表 `orders`（左）要按 `cust` 拼上客户表 `customers`（右）的姓名与区域。右表 2 行，左表 3 行，其中第 3 行的 `cust=9` 在右表**不存在**。
+订单表 `orders`（左）要按 `cust` 拼上客户表 `customers`（右）的姓名与区域。右表 2 行，左表 3 行，其中第 3 行的 `cust=9` 在右表不存在。
 
 ```python
 import dcg
@@ -1162,9 +1162,9 @@ print(out)
  {'order_id': 12, 'amount': 30, 'customer': None, 'region': None}]
 ```
 
-* **未命中不抛异常**：`customer` 是 `None` 而不是报错，`region` 同理——这是「列值未命中 = `null`、整行未命中 = `undefined`」的口径，`optional` 字段再把 `undefined` 归一成 `None`。
-* **整行是副本**：`customer` 是 `dict` 浅拷贝，改它不会污染 `customers` 表。
-* **索引只建一次**：`run()` 内部第一句就按 `specs_of()` 的规格把 `customers` 建成哈希索引；左表逐行走 `_i0.gv(...)` / `_i0.gr(...)`。
+* 未命中不抛异常：`customer` 是 `None` 而不是报错，`region` 同理——这是「列值未命中 = `null`、整行未命中 = `undefined`」的口径，`optional` 字段再把 `undefined` 归一成 `None`。
+* 整行是副本：`customer` 是 `dict` 浅拷贝，改它不会污染 `customers` 表。
+* 索引只建一次：`run()` 内部第一句就按 `specs_of()` 的规格把 `customers` 建成哈希索引；左表逐行走 `_i0.gv(...)` / `_i0.gr(...)`。
 
 ### 5.2 产物长什么样
 
@@ -1182,9 +1182,9 @@ def run(_d,tables=None):
 
 要点：
 
-* `_SP` 是 `dcg.specs_of(schema)` 的结果，**编译期固化**进产物；`_tm(tables, _SP)` 按它建索引并返回 `{表名: Table}`。
-* 槽位号就是 `specs_of()` 的下标：`_i0` ↔ `_T['customers'].s0`。同规格的多处 `$lookup` 会**共用一个槽位**。
-* 没有 `$lookup` 的 schema 生成的 `run` 仍是单参数 `run(_d)`，源码与 2.2.2 逐字节相同——表连接是**纯增量**。
+* `_SP` 是 `dcg.specs_of(schema)` 的结果，编译期固化进产物；`_tm(tables, _SP)` 按它建索引并返回 `{表名: Table}`。
+* 槽位号就是 `specs_of()` 的下标：`_i0` ↔ `_T['customers'].s0`。同规格的多处 `$lookup` 会共用一个槽位。
+* 没有 `$lookup` 的 schema 生成的 `run` 仍是单参数 `run(_d)`，源码与 2.2.2 逐字节相同——表连接是纯增量。
 * `tables=` 缺失或表名写错会在 `run()` 第一行报错，错误信息里列出实际注入了哪些表。
 
 ### 5.3 常用形态速查
@@ -1199,11 +1199,11 @@ def run(_d,tables=None):
 | 区间/阶梯 | `$lookup($.region, 'rates', 'region', 'rate', 'strict', 'one', '$r.lo <= $l.amount and ($r.hi = null or $l.amount < $r.hi)')` | `null` |
 | 宽松匹配 | 第 5 参 `'loose'`（键转字符串后比较） | 同上 |
 
-`1:N 聚合`那一行在 2.2.3 里会**在编译期被改写**成索引侧的按列预聚合：`$sum($lookup($.k,'t','fk','amt','strict','all'))` 生成的是 `_i0.aggs(k,'amt','sum')`，而不是 `$sum(_i0.ga(k,'amt'))` 那种逐行累加。改写只发生在**可证等价**的形态上——策略必须是 `'all'`、不给第 7 参谓词、第 4 参给了列名；其余形态（`'one'`/`'first'`、带谓词、整行聚合）照旧走数组扫描，结果不变。`$count` / `$max` / `$min` / `$average` 同样适用。运行期手动入口是 `.aggs(键, 列, 种类)`（单键带缓存）与 `.agg(列, 种类)`（整桶）。
+`1:N 聚合`那一行在 2.2.3 里会在编译期被改写成索引侧的按列预聚合：`$sum($lookup($.k,'t','fk','amt','strict','all'))` 生成的是 `_i0.aggs(k,'amt','sum')`，而不是 `$sum(_i0.ga(k,'amt'))` 那种逐行累加。改写只发生在可证等价的形态上——策略必须是 `'all'`、不给第 7 参谓词、第 4 参给了列名；其余形态（`'one'`/`'first'`、带谓词、整行聚合）照旧走数组扫描，结果不变。`$count` / `$max` / `$min` / `$average` 同样适用。运行期手动入口是 `.aggs(键, 列, 种类)`（单键带缓存）与 `.agg(列, 种类)`（整桶）。
 
 ### 5.4 `output.where`：semi / anti join
 
-只想筛行、不要右表字段时用 `where`——它作用在**输入行**上，且在行循环**之前**执行，被筛掉的行根本不会走 `$lookup`：
+只想筛行、不要右表字段时用 `where`——它作用在输入行上，且在行循环之前执行，被筛掉的行根本不会走 `$lookup`：
 
 ```python
 "output": {
@@ -1233,11 +1233,11 @@ tables = dcg.prepare(specs, {"customers": customers})   # 建索引 + 绑槽位�
 print(tables["customers"].s0.gv(1, "region"))           # 'N'
 ```
 
-`dcg.prepare(..., release=True)`（默认）会在建完索引后**丢弃原始行**（只留索引），右表很大时能省一大截内存；之后若还需要整行，用 `.gr()` / `.gar()`——它们从索引里的行副本取。若索引已经建好、只想绑表，用 `dcg.bind(specs, tables)`。
+`dcg.prepare(..., release=True)`（默认）会在建完索引后丢弃原始行（只留索引），右表很大时能省一大截内存；之后若还需要整行，用 `.gr()` / `.gar()`——它们从索引里的行副本取。若索引已经建好、只想绑表，用 `dcg.bind(specs, tables)`。
 
 ### 5.7 性能
 
-独立基准 `evidence/join_bench.py` 覆盖右表 **1 000 / 10 000 / 1 000 000** 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。左表 50 000 行、Python 3.12.16、run `42196979057`（`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
+独立基准 `evidence/join_bench.py` 覆盖右表 1 000 / 10 000 / 1 000 000 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。左表 50 000 行、Python 3.12.16、run `42196979057`（`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
 
 | 右表行数 | 简单（`simple_n1`） | 复杂（`chain2` / `composite_key` / `range_pred` / `agg1n`） |
 |---|---|---|
@@ -1261,23 +1261,23 @@ python -X utf8 evidence/join_bench.py --ci --full --json join-bench.json   # 含
 
 | 能力 | 现状 | 证据 |
 | --- | --- | --- |
-| 深路径（**expr / 反引号 / `value` 全侧**） | ✅ **任意深度**（`$.a.b.c.d` → `R['a']['b']['c']['d']`），不要求用嵌套 `fields` | `compile_expr` 实跑 / `tests/` |
+| 深路径（expr / 反引号 / `value` 全侧） | ✅ 任意深度（`$.a.b.c.d` → `R['a']['b']['c']['d']`），不要求用嵌套 `fields` | `compile_expr` 实跑 / `tests/` |
 | 批量 / 高阶 / 非确定函数 | ✅ 64 个（A 55 / B 6 / C 4，`$sort` 同属 A/B，去重 55+6+4−1=64） | §3.4、`examples/jx/12_funcs.jx` |
 | 前向引用 / 依赖求值 | ✅ 声明顺序任意；计算按字段依赖拓扑序（同层按声明序 tie-break），输出仍按声明序；环在 build 期报 `SchemaError` | `tests/test_codegen_snapshot.py` |
 | `before` / `after` / `trace` | ✅ 已接线（见 §4.1、§4.2） | 产物实跑 |
-| `value` 路径的空段 | ✅ 冗余点号被**容忍并归一**（不是静默丢弃）：`"$..a"` / `"$.a."` / `"$.a..b"` 分别解析成 `("a",)` / `("a",)` / `("a","b")`，`expr` 侧同类写法被拒绝（`$..a` 报"不支持的路径形态"） | `dcg.validate` 实跑 |
-| 反引号内联 Python | ⚠️ **任意 Python 执行，不是沙箱**；build 期只 `ast.parse` 不执行 | `__import__("os").getcwd()` 通过编译 |
+| `value` 路径的空段 | ✅ 冗余点号被容忍并归一（不是静默丢弃）：`"$..a"` / `"$.a."` / `"$.a..b"` 分别解析成 `("a",)` / `("a",)` / `("a","b")`，`expr` 侧同类写法被拒绝（`$..a` 报"不支持的路径形态"） | `dcg.validate` 实跑 |
+| 反引号内联 Python | ⚠️ 任意 Python 执行，不是沙箱；build 期只 `ast.parse` 不执行 | `__import__("os").getcwd()` 通过编译 |
 | `py{}` 多语句块 | ✅ 支持：语句序列定稿为 `run()` 之外的辅助函数；块内只读原始行、不参与字段依赖图 | DCG 接口实现细节文档 §3.8、`JSONata 语法.md` §15 |
-| 运行期切换 shape | ❌ 不支持，要为不同形态**分别 build** 两个产物 | `output.shape` 编译期决定产物结构 |
+| 运行期切换 shape | ❌ 不支持，要为不同形态分别 build 两个产物 | `output.shape` 编译期决定产物结构 |
 | 数组元素重建 | ❌ schema 里不逐元素重建数组：列表由 `value`/`expr` 直接给出（§2.5） | 无额外声明键 |
-| 类型化列输入（Cython） | 可选第二产物，不是默认；**实测无稳定加速**（13 项中位数 1.02×，见验收报告 §5.4） | `cython=True` 产物只多 `cdef object` 行，编译后只有「每行保留行容器再结构化输出」一类负载约 1.4× |
+| 类型化列输入（Cython） | 可选第二产物，不是默认；实测无稳定加速（13 项中位数 1.02×，见验收报告 §5.4） | `cython=True` 产物只多 `cdef object` 行，编译后只有「每行保留行容器再结构化输出」一类负载约 1.4× |
 | 异构整篇文档（多段混排） | ❌ 一个 schema 只发一个行列表；要靠「多产物 + 一层组装」（单组列表文档可用 `out.fields.<组>` 写成 `type:"list"` + `fields` 表达） | 无顶层声明键可表达 |
 | 非确定函数结果 | ⚠️ 每次运行不同（产物字节可复现）；证据需注入固定时钟/随机源 | `rt.CLOCK` / `rt.RANDOM` |
 | `$eval` / 语法构造 | ❌ 永久拒绝，不降级（§3.4） | `Unsupported`，带位置的显式报错 |
-| Registry 注册对象 | ⚠️ 只有**模块级可导入**的函数可用：lambda / 闭包 / 局部函数在 build 期报 `Unsupported`（产物按 qualname 导入，`<lambda>` 运行期必然失败；契约 §7.3 要求 build 期报错） | `strict_qualname` |
+| Registry 注册对象 | ⚠️ 只有模块级可导入的函数可用：lambda / 闭包 / 局部函数在 build 期报 `Unsupported`（产物按 qualname 导入，`<lambda>` 运行期必然失败；契约 §7.3 要求 build 期报错） | `strict_qualname` |
 | `value` 侧动态下标 | ❌ `value: "$.xs[i]"` 非法（`SchemaError: value 路径下标非法`）；动态下标只属于表达式：`expr: "$.xs[i]"`（行内）或 `py{}` | `parse_value_path` |
 
-已知表达式缺陷：**0 条未修**；`JSONata 语法.md` §19.1 的三条（`$.m[0]` 对 `null` 抛 `TypeError`、`$round(2.5)` 得 `2`、`$count('abc')` 得 undefined）由 §19.2 回归保护钉死，其中 `$.m[0]` 是设计内行为——required 字段一律裸链，要容错请声明 `optional: true`。
+已知表达式缺陷：0 条未修；`JSONata 语法.md` §19.1 的三条（`$.m[0]` 对 `null` 抛 `TypeError`、`$round(2.5)` 得 `2`、`$count('abc')` 得 undefined）由 §19.2 回归保护钉死，其中 `$.m[0]` 是设计内行为——required 字段一律裸链，要容错请声明 `optional: true`。
 
 ## 7. 公开 API 与仓库结构
 
@@ -1301,7 +1301,7 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 | `Registry` | `fn(name, callable)` / `get(name)`，名字必须形如 `$myfn`；另有 `unregister` / `qualname` / `names` / `in` / `[]` / `len()`，共 8 个成员，完整说明见 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) 的 `Registry` 一节 |
 | `Table(rows, *, keep_rows=False)` | 表连接右表的运行期对象：`.index(key, mode, strategy)` / `.range(key, hi)` / `.release()`；一般不用直接调，见 [§5](#5-表连接lookup) |
 | `prepare(specs, tables, *, release=True)` | 按 `specs_of()` 的规格一次建好索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}` |
-| `bind(specs, tables)` | 只校验 + 绑表，**不建索引**（索引已建好时用） |
+| `bind(specs, tables)` | 只校验 + 绑表，不建索引（索引已建好时用） |
 | `specs_of(schema, *, registry=None)` | schema 需要建索引的右表规格列表（按 `$lookup` 出现顺序，下标即槽位号） |
 
 **返回值是生成器内部形态（路径段 tuple / 钩子二元组），不得回喂 `generate()` / `build()`；生成时请直接传原始 schema。详见接口文档 §2.4。**
@@ -1344,21 +1344,21 @@ from dcg.runtime import *      # 产物第一行
 | `dcg/_accel/_accel-macos-x64.abi3.so` | 573,872 B | 257,148 B |
 | `dcg/_accel/_accel.abi3.so`（Linux x64） | 621,592 B | 271,147 B |
 | `dcg/_accel/_accel.pyd`（Windows x64） | 348,160 B | 163,831 B |
-| **合计** | **2,129,304 B** | **≈ 941,523 B** |
+| 合计 | 2,129,304 B | ≈ 941,523 B |
 
 **这是有意为之，不是打包失误**：`_accel` 是纯可选的，`import dcg` 与任何产物都不依赖它，缺失、平台不符或 `abi3` 版本不匹配时全部自动退回纯 Python，语义与字节级输出完全一致（见 §6 与接口文档 §3.10）；`Root-Is-Purelib: true` 让 `pip` 把它装进 `site-packages` 且不按平台过滤，二进制只是普通数据文件，由 `dcg/_accel/__init__.py` 自己按 `sys.platform` + `abi3` 选一个加载——代价是每次安装多带约 900 KB 冗余。
 
-若将来要收紧，方向是拆平台 `platlib` wheel（需要 4 个产物、4 条 CI 上传路径和一套 `pip` 平台选择逻辑，收益只是体积）；在那之前，这个形态是**已知且有意的**，不要在发布检查里把它当缺陷。
+若将来要收紧，方向是拆平台 `platlib` wheel（需要 4 个产物、4 条 CI 上传路径和一套 `pip` 平台选择逻辑，收益只是体积）；在那之前，这个形态是已知且有意的，不要在发布检查里把它当缺陷。
 
 ## 8. 验证结果与剩余边界
 
 | 验证 | 结果 |
 | --- | --- |
 | 全量测试 `python -X utf8 -m pytest tests/ -p no:cacheprovider` | 全部通过（规模与结果只登记在 `验收报告.md` §3.1，本文不复述） |
-| JSONata 语料（`examples/jx/*.jx`） | **263 条**，逐条真实执行（解析/执行层 `tests/jx_corpus.py`） |
-| 冻结 conformance（`tests/fixtures/conformance.json`） | **50/50 编译、3/3 拒绝** |
-| 静态验收门禁 `python evidence/accept.py` | **17 PASS / 0 FAIL / 0 SKIP**（无 C 编译器时 16 PASS / 0 FAIL / 1 SKIP，不阻塞） |
-| 计时性能（比值 vs 手写参照） | **不作为门禁**（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
+| JSONata 语料（`examples/jx/*.jx`） | 263 条，逐条真实执行（解析/执行层 `tests/jx_corpus.py`） |
+| 冻结 conformance（`tests/fixtures/conformance.json`） | 50/50 编译、3/3 拒绝 |
+| 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（无 C 编译器时 16 PASS / 0 FAIL / 1 SKIP，不阻塞） |
+| 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
 
 仍存在的边界见 §6 的完整清单（那里逐条给出现状与证据），本节不再复述。
 
@@ -1368,16 +1368,16 @@ from dcg.runtime import *      # 产物第一行
 
 ## 附录 A：逐项样例（每个特性、每个取值各一份）
 
-本附录对 `input` / `output` / `out` 的**每个键、每个取值**各给一份 schema、真实产物与运行结果，均可用 §0 的 `dcg.generate()` 复现；完整链路见 `python -X utf8 examples/readme_complex.py`。
+本附录对 `input` / `output` / `out` 的每个键、每个取值各给一份 schema、真实产物与运行结果，均可用 §0 的 `dcg.generate()` 复现；完整链路见 `python -X utf8 examples/readme_complex.py`。
 
-### A.1 顶层三键
+### A.1 顶层四键
 
-`name` / `input` / `output` / `out` 四键的含义、必填性与规范形态见 §2 的顶层键表；`input` 目前只有 `source` 一个键，`output` 只认 `shape` / `before` / `after` / `trace` 四键（其它键一律未知键报错），`out` 必须是 `{"type": "object", "fields": {...}}`。
+`name` / `input` / `output` / `out` 四键的含义、必填性与规范形态见 §2 的顶层键表；`input` 目前只有 `source` 一个键，`output` 只认 `shape` / `before` / `after` / `trace` / `where` / `expand` 六键（其它键一律未知键报错；`where` 与 `expand` 见 §5.4 / §5.5），`out` 必须是 `{"type": "object", "fields": {...}}`。
 
 ### A.2 `input.source`：五个取值
 
-`source` 是一条从 `$` 出发的路径，决定**从入参的哪个位置取到行集合**。规范化结果是一个
-段元组：标识符段 → 字符串，数字段 → **整数**（是下标，不是键名）。
+`source` 是一条从 `$` 出发的路径，决定从入参的哪个位置取到行集合。规范化结果是一个
+段元组：标识符段 → 字符串，数字段 → 整数（是下标，不是键名）。
 
 **① 缺省（等于 `"$"`）——整份输入就是行集合**
 
@@ -1451,7 +1451,7 @@ def run(_d):
 run({"x y": {"k": [[1], [2]]}})   # -> [[1], [2]]；引号段写在 source 里，产物落到同一个键
 ```
 
-**⑤ 缺键的行为**：`input.source` 是**裸下标取**（`_d=_d['a']['b']`），缺键直接
+**⑤ 缺键的行为**：`input.source` 是裸下标取（`_d=_d['a']['b']`），缺键直接
 `KeyError: 'a'` —— 它是 schema 声明的固定结构，不是逐行数据，不做 undefined 处理。
 
 ### A.3 `output.shape`：四个取值 + 缺省
@@ -1464,7 +1464,7 @@ def run(_d):
  return [{'sku':r['sku'],'n':r['n']} for r in _d]
 ```
 
-**零行输入的差别**（同一份 schema，喂 `[]`）：
+零行输入的差别（同一份 schema，喂 `[]`）：
 
 | `shape` | 结果 |
 |---|---|
@@ -1476,7 +1476,7 @@ def run(_d):
 
 ### A.4 `output.before`：数据级前处理（六种写法）
 
-`before` 在**字段取值之前**对「经 `input.source` 定位后的全量数据」求值一次，返回值替换
+`before` 在字段取值之前对「经 `input.source` 定位后的全量数据」求值一次，返回值替换
 入参。产物里是一行 `_d=_hb((lambda D:...)(_d))`。
 
 **① JSONata 路径**
@@ -1527,7 +1527,7 @@ def run(_d):
 run([3, 1, 2])   # -> [[1], [2], [3]]
 ```
 
-> 比较器返回真表示「`$a` 应排在 `$b` 之后」，所以 `$a > $b` 是**升序**。
+> 比较器返回真表示「`$a` 应排在 `$b` 之后」，所以 `$a > $b` 是升序。
 
 **③ 反引号段（整份数据交给 Python）**
 
@@ -1549,7 +1549,7 @@ def run(_d):
 run([{"n": 1}, {"n": 2}, {"n": 3}])   # -> [[2], [3]]
 ```
 
-段内的 `$` 就是**整份数据本身**（`before` 语境下不是当前行，此时还没有「行」）。
+段内的 `$` 就是整份数据本身（`before` 语境下不是当前行，此时还没有「行」）。
 
 **④ `py{}` 多语句块，块内用 `$.rows`**
 
@@ -1597,7 +1597,7 @@ def run(_d):
 
 ### A.5 `output.after`：数据级后处理（四种写法）
 
-`after` 在**形状组装之后**对整份结果求值一次，返回值就是 `run()` 的返回值。
+`after` 在形状组装之后对整份结果求值一次，返回值就是 `run()` 的返回值。
 
 **① JSONata 对象：再包一层**
 
@@ -1663,7 +1663,7 @@ run([{"n": 1}, {"n": 2}])   # -> [100, 200]
 
 **④ `dict` 形状下数行数要写 `$count($.v)`**
 
-`dict` 形状下 `$count($)` 数的是**列数**，要数行数就取某一列：
+`dict` 形状下 `$count($)` 数的是列数，要数行数就取某一列：
 
 ```python
 # dcg: DOC_AFTER_DICT
@@ -1737,7 +1737,7 @@ manifest 里会多出 `trace_artifact`：
 
 #### A.8.2 `value` / `const` / `expr`：三选一
 
-三键的含义与举例见 §2.1 的表；`const` 是编译期常量，产物里直接是字面量、**零 runtime 依赖**。恰好给一个，给两个或一个都不给都是 `SchemaError`。
+三键的含义与举例见 §2.1 的表；`const` 是编译期常量，产物里直接是字面量、零 runtime 依赖。恰好给一个，给两个或一个都不给都是 `SchemaError`。
 
 `expr` 的例子（`qty` 被后面三个字段引用，于是落成局部名复用）：
 
@@ -1786,7 +1786,7 @@ def run(_d):
 run([{"a": 1}, {}])   # -> [[1], [None]]
 ```
 
-`declared optional` + `default` 时**不再生成 `None` 分支**：`run([{"a": 1}, {}])` → `[[1], [0]]`。
+`declared optional` + `default` 时不再生成 `None` 分支：`run([{"a": 1}, {}])` → `[[1], [0]]`。
 
 #### A.8.4 `fields`：两种嵌套
 
@@ -1806,12 +1806,12 @@ run([{"a": 1}, {}])   # -> [[1], [None]]
 位置行里字段全可证时产物直接发列表字面量（`[R[0],R[1]]`），有可选/可能 undefined 的才发
 `_rl([...])` 把 undefined 落成 `None`。
 
-#### A.8.5 `aggregate`：两个取值（`dict` 下是列容器，其它形状**构建期报错**）
+#### A.8.5 `aggregate`：两个取值（`dict` 下是列容器，其它形状构建期报错）
 
 | 值 | 含义 | 例子 |
 |---|---|---|
-| 不写 | 该 object 字段是**一列具名行** | `{'sku': [...], 'item': [{'s':'A','n':1}, ...]}` |
-| `true` | `dict`：逐子键拆成**子键列**（列容器）；`list`/`index`/`rows`：**构建期 `SchemaError`**，不静默失效（行式容器没有列的位置） | `{'sku': [...], 'stat': {'n': [1, 2]}}` |
+| 不写 | 该 object 字段是一列具名行 | `{'sku': [...], 'item': [{'s':'A','n':1}, ...]}` |
+| `true` | `dict`：逐子键拆成子键列（列容器）；`list`/`index`/`rows`：构建期 `SchemaError`，不静默失效（行式容器没有列的位置） | `{'sku': [...], 'stat': {'n': [1, 2]}}` |
 
 ```python
 # dcg: DOC_AGG_PLAIN

@@ -274,3 +274,110 @@ ETA 变化｜R8 已收口（commit + push + CI 全绿 + 状态落盘）
 熔断/重派｜无（未触发熔断）
 落盘｜PROGRESS.md → R8 终态（179 → 181 行 / 13064 B）：`task` R8 已修并发布、`step` R8-S2 commit+push+CI 14/14、`done` 11 条（补 commit / CI / annotation 归零 / 报告旁述）、`doing: []`、`blocked` 1 条、`risk` 7 条（两条已修移除）、`next` 等用户指示、`poll_count: 76`；验证状态补 `ci_run: 42396038435` / `ci_jobs: 14/14 success` / `annotations_failure: 0`、`head: "abdb79f"`、`committed: true`、`worktree: 干净`、`commit_list` 补 abb8f5f/2db3bed/abdb79f、`commits_since_29fc3f2: 11`、`ci_runs` 补 42392119927 与 42396038435；说明段 R7 那行过期的「708 行 / collected 2249 / passed 2241 / skipped 8」已更新为现况
 未 commit｜按要求不 commit；本轮改动 3 个文件：`验收报告.md`、`PROGRESS.md`、`PROGRESS_LOG.md`
+
+2026-11-08T21:18:00+08:00｜P0/P1/P2 全修完成
+记录类型｜final
+目标/验收变化｜无
+完成项｜P0-1/P0-2/P0-3/P1-1..P1-7/P2-1/P2-4；中英混写清理；双副本同步
+风险/阻塞｜无
+state｜done
+轮询｜N/A（元任务，无成员）
+本轮/累计轮询｜0/0
+静默异常｜0
+定时｜无
+上报｜需用户决策 0；异常上报 0；合计 0
+重派/熔断｜无
+豁免｜元任务豁免；依据 AGENTS.md §5；范围 AGENTS.md + temp/；确认时间 N/A（规范授权）
+
+2026-11-08T21:58:00+08:00｜SCAN 补记（DCG 文档对齐三项）
+记录类型｜scan
+目标/验收变化｜无（objective 与 accept 6 条沿用 21:52 落盘版本）
+SCAN｜目标与验收：objective 三项 A/B/C；accept 6 条均 [ ]
+SCAN｜子任务/执行者：task-1 arch-doc（架构文档）／task-2 iface-doc（接口文档）／task-3 report-fix（验收报告 + tests/test_sync_contract.py）／task-4 docs-bold（README/JSONata/Join）
+SCAN｜依赖/写冲突：无写冲突，四份写域互不重叠；依赖 1 条——task-3 必须同时改 tests/test_sync_contract.py:446-471，否则删 §3.5 后契约测试红
+SCAN｜团队：已启用 4 名成员；Lead 只管理不执行
+SCAN｜轮询/汇报：间隔 90 秒（成员 4 人 > 3）；简报每 3 次动作或每检查点；完整汇报每 15 分钟
+SCAN｜时间：4 份文档约 3000 行改动面；关键路径 task-3（报告 + 测试联动）；置信度 中
+分支判定｜元任务？否。团队可用？是 → 已派发全部 4 个子任务
+轮询｜4 teammate：4 running、0 inactive；本轮重派 0、静默 0、上报 0
+本轮/累计轮询｜4（poll_count=4）
+定时｜类型=无；累计简报 2 / 完整 0
+上报｜需用户决策 0；异常上报 0；合计 0
+重派/熔断｜无
+豁免｜无
+
+2026-11-08T21:55:34+08:00｜SCAN 表补报给用户（Lead 漏报）
+记录类型｜progress
+目标/验收变化｜无
+完成项｜按用户 m00230 要求，把 SCAN 六行表打印到对话（此前只写进 PROGRESS_LOG.md）
+ETA 变化｜无
+团队变化｜无
+风险/阻塞｜Lead 违反 AGENTS.md §3+§4：SCAN 完成即检查点，应随检查点简报把表打印给用户；实际只落盘未汇报
+state｜running
+轮询｜arch-doc running；iface-doc running；report-fix running（已重派）；docs-bold running；4 running / 0 inactive；心跳：有
+本轮/累计轮询｜5（poll_count=5）
+静默异常｜0
+定时｜类型=完整；距上次约 3 分钟；累计简报 3 / 完整 0
+上报｜需用户决策 0；异常上报 0；合计 0
+重派/熔断｜子任务 task-3 report-fix：首次失败后重派 1 次（未达上限）
+豁免｜无
+
+---
+记录类型｜objective-switch
+时间｜2026-11-08T22:16:51+08:00
+目标切换｜原 objective「修正 DCG 文档三项问题 —— (A) 把 output.where / output.expand 补进架构设计与接口实现细节等文档；(B) 删掉验收报告 §3.5「本轮新增文件」这类过程信息并排查其它文档同类章节；(C) 全仓文档加粗收敛（该加粗时加粗）」→ 新 objective「修正规范 m05158 十一条自述暴露的 9 处缺口」
+原 state｜running
+原 step｜arch-doc / iface-doc 已交并 complete；report-fix 在恢复 §5.1 加粗并改同步守卫；docs-bold 未回报
+归档说明｜用户 m05158 转入规范修正任务；原 DCG 文档三项任务在本会话内未完成，按 §1 先归档再切换
+---
+记录类型｜objective-switch
+时间｜2026-11-08T22:27:00+08:00
+目标切换｜原 objective「修正规范在 m05158 十一条自述中暴露的 9 处缺口（E1-E9）」→ 新 objective「修正 DCG 文档三项问题（A/B/C）」
+原 state｜done（accept 6/6 全勾；用户已确认该任务终态，本会话不再续跑）
+原 step｜已交付最终报告；等用户裁定是否提交 DCG 工作区改动
+原 done 摘要｜E1-E9 九处规范缺口 + 三份 temp 模板配套；DCG 副本 AGENTS.md 与母版 sha256 一致
+归档说明｜用户 m00355 裁定方案 A 分账：旧「兄弟漏报简报」任务已移入 PROGRESS-REPORT-MISS.md（state=waiting_user），本文件回到本轮三项文档修正任务（m00001 / m00067）
+
+2026-11-08T22:27:00+08:00｜三项文档修正任务收尾中
+记录类型｜progress
+目标/验收变化｜objective 与 accept 6 条按 m00001 / m00067 原文复原并写入 PROGRESS.md
+完成项｜task-1 arch-doc、task-2 iface-doc、task-3 report-fix、task-4 docs-bold 均已交付并 complete；Lead 复跑 99 passed（同步+文档四文件）
+ETA 变化｜剩 JSONata 两处门禁锚点恢复（docs-bold 在跑）
+团队变化｜4 名成员全部交付；docs-bold 接一条补充任务（恢复 tests/test_jsonata_manual.py 期望的 ** 锚点）
+风险/阻塞｜全量 pytest 曾 3 红：JSONata 语法.md 两个门禁锚点被误删（归 docs-bold）、PROGRESS_LOG.md 含 2 处 CRLF（已由 Lead 归一为 LF，tests/test_repo_hygiene.py 4 passed 复核绿）
+state｜running
+轮询｜report-fix inactive（task-3 已 complete）；docs-bold running；2 inactive / 1 running
+本轮/累计轮询｜6（poll_count=6）
+静默异常｜0
+定时｜类型=完整；距上次约 2 分钟；累计简报 4 / 完整 1
+上报｜需用户决策 0；异常上报 0；合计 0
+重派/熔断｜task-3 report-fix 累计失败 2 次后补派 1 次完成任务；task-4 docs-bold 进程失败 1 次后补派，未达上限
+豁免｜元任务豁免（Lead 落盘 PROGRESS*.md 与 LF 归一，依据 AGENTS.md §5）
+---
+记录类型｜objective-switch
+时间｜2026-11-08T22:32:00+08:00
+目标切换｜原 objective「修正 DCG 文档三项问题（A/B/C）」→ 新 objective「修正规范在 m05282 十九条与 m05311 十二条自述中暴露的缺口，落盘 19 项改动并自检至 0 失败」
+原 state｜done（accept 6/6 全勾）
+原 step｜六条 accept 已逐条复核通过；最终报告已出；等用户裁定是否提交工作区改动
+原 done 摘要｜arch-doc / iface-doc / report-fix / docs-bold 四名成员全部交付；加粗 256→135、297→174、371→65、152→31、201→38、62→17；全量 pytest 2262 收集无失败
+归档说明｜用户 m05282 转入规范修正任务；DCG 文档三项任务已实质完成，按 §1 先归档再切换
+---
+
+
+---
+记录类型｜spec-change
+时间｜2026-11-08T22:34:00+08:00
+变更文件｜AGENTS.md（sha256 前 16 位 C420EAF20415A081）
+变更条目｜§1 目标切换重写；§2 自检第⑦项改 brief_count 增量等式；§3 补「SCAN 表是落盘与派发依据，不是对话汇报」；§4 假完成口径改为「未声称完成而交付不全＝未完成交付」、简报计数澄清；§5 写域外红点 --deselect 取证、派发须基线与临时脚本放仓库外与拆细判据、跨任务约束同步、§4 心跳单文件 mtime 例外、验收只读范围补「交付文档可读全文」；§7 PROGRESS.md 只许按字段改且整文件重写前归档、校验脚本 temp/verify.py；§8 清理与破坏性分界；§9 spec-change 生效规则、拆细判据、重派定义、连续失败按错误类型
+生效说明｜只对落盘之后开始的动作生效，不回溯重判本轮已完成动作（依据 AGENTS.md §9「规范变更生效」）
+
+---
+记录类型｜final
+时间｜2026-11-08T22:34:00+08:00
+目标｜修正 DCG 文档三项问题 A/B/C（用户 m00001 / m00067）
+原 state｜done（accept 6/6 全勾，22:32 归档前已置位）
+最终报告｜已出：实质验收 3 项判据全通过；流程合规失败（简报漏报 3 次、Lead 越权侦察与整文件覆盖 PROGRESS.md）
+完成项｜arch-doc / iface-doc / report-fix / docs-bold 四名成员全部交付；全量 pytest 2254 passed / 8 skipped（total 2262）
+计数｜poll 7 / brief 6 / full 2（任务内累计）
+归档去向｜本任务状态已在 22:32 被 m05282 规范修正任务按 §1 归档；工作区 PROGRESS.md 现属该规范任务，不再承载本任务
+待用户裁定｜工作区 13 项改动是否提交；JSONata 语法.md:29/:92/:448 三处强调型加粗是否再收一轮

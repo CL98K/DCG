@@ -15,7 +15,7 @@
 本文件补的是它们没管的三类**跨文件一致性**：
 1. **测试计数**：`README.md` 的两处、`验收报告.md` 的三处必须等于真实收集数；
 2. **性能数字**：文档里引用的比值必须能在 `evidence/perf_protocol.json` 找到同一个数；
-3. **文件清单**：`验收报告.md` 的工作区清单必须与实际 `git status` 的未跟踪文件对上。
+3. **结果文件边界**：`验收报告.md` 不得承载逐轮的工作区 / 未跟踪文件清单。
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ _ARCH = os.path.join(_ROOT, "DCG 整体设计方案与架构文档.md")
 #: * 正常机器：8 —— `test_codegen_snapshot.py` 的 4 条非确定 helper 对拍
 #:   + `test_doc_samples.py` 的 4 条非确定函数样例（`$now`/`$millis`/`$random`/
 #:   `$shuffle`），与机器无关。
-#: * 干净树再加 1 —— `test_report_lists_every_untracked_evidence_file` 在没有
+#: * 干净树再加 1 —— `test_report_has_no_per_round_workspace_inventory` 在没有
 #:   未跟踪证据文件时跳过，于是 9。
 #:
 #: 曾经还有一档「DSH 文件沙箱 +10」：`tests/conftest.py` 探测到
@@ -440,32 +440,278 @@ def test_report_ratios_match_protocol_names():
         "重跑 evidence/bench_run.py 后同步此表" % (got, proto_all["order_pipeline"]))
 
 # --------------------------------------------------------------------------- #
-# 3. 证据文件清单：报告里列的未跟踪文件必须与实际一致
+# 3. 结果文件边界：报告里不得出现逐轮的工作区 / 未跟踪文件清单
 # --------------------------------------------------------------------------- #
 
-def test_report_lists_every_untracked_evidence_file():
-    """`验收报告.md` 里列出的未跟踪文件必须覆盖实际 `git status` 的未跟踪文件。
+def _report_sections(text: str) -> list:
+    """把报告切成 `(标题, 正文)` 块；` ``` ` 围栏内的 `#` 是注释不是标题。"""
+    sections, title, buf, fenced = [], "(前言)", [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,4} ", line):
+            sections.append((title, "\n".join(buf)))
+            title, buf = line.lstrip("#").strip(), []
+            continue
+        buf.append(line)
+    sections.append((title, "\n".join(buf)))
+    return sections
 
-    反过来不要求（报告可以多列将要入库但尚未创建的文件），但**实际存在的新文件
-    不能在报告里缺项** —— 否则交付时漏提交。
+def test_report_has_no_per_round_workspace_inventory():
+    """`验收报告.md` 是结果文件，不得写入逐轮的未跟踪文件 / 工作区清单。
 
-    由工具生成的中间产物（`dcg.egg-info/`、`pytest.log` 等，见
-    `_is_generated_artifact`）与项目根目录的运行时状态文件（`PROGRESS.md` /
-    `PROGRESS_LOG.md`，见 `_is_runtime_state` 与 `AGENTS.md` §7）不算缺项：
-    它们不是证据，前者 CI 每次都会生成，后者每轮轮询都会重写。
+    负向守护，针对曾经存在的一节「本轮新增文件」：它把每轮 `git status` 的
+    未跟踪路径（新增模块、bench 脚本、history 归档、新测试……）逐条列进交付
+    文档。那是过程信息 —— 随轮次不断过期，且不承载任何可验收的结论。能力
+    归属该由 README / 设计文档表达，交付物清单该由 §3.1 的测试表表达。
+
+    三条断言都只问「报告里不许出现什么」：
+    1. 不许出现「本轮新增」「工作区清单」这类逐轮过程章节标题；
+    2. 不许把 `git status` 的 `??` 输出原样搬进报告；
+    3. 任何一节里都不许罗列 2 条以上当前未跟踪的仓库路径 —— 一条是允许的
+       （§3.1 的测试文件表本来就要点名每个测试文件），成表罗列就是清单。
+
+    读 `git status` 只为拿到「当前未跟踪路径」这个客观对照集；由工具生成的
+    中间产物（`dcg.egg-info/`、`pytest.log`，见 `_is_generated_artifact`）与
+    根目录运行时状态文件（`PROGRESS.md` / `PROGRESS_LOG.md`，见
+    `_is_runtime_state` 与 `AGENTS.md` §7）不是对照对象。干净树时没有对照
+    对象，直接 skip —— 这条 skip 是报告 §1.2「干净树 9 skipped」口径的一部分，
+    `_SKIP_RANGE` 依赖它存在。
     """
     try:
         untracked = _git_untracked()
     except (OSError, subprocess.SubprocessError):  # pragma: no cover - 无 git 环境
         pytest.skip("当前环境没有可用的 git")
-    untracked = [p for p in untracked
-                 if not _is_generated_artifact(p) and not _is_runtime_state(p)]
-    if not untracked:
-        pytest.skip("没有需要入库的未跟踪文件")
+    evidence = [p for p in untracked
+                if not _is_generated_artifact(p) and not _is_runtime_state(p)]
+    if not evidence:
+        pytest.skip("干净树：没有未跟踪证据文件可对照")
 
     report = _read(_REPORT)
-    missing = [p for p in untracked if p not in report]
-    assert not missing, (
-        "验收报告的文件清单缺了这些实际存在的未跟踪文件：%s。"
-        "新增证据/测试文件后要同步报告的工作区清单" % missing
+
+    banned = [h for h in (t for t, _ in _report_sections(report))
+              if any(w in h for w in ("本轮新增", "工作区清单", "未跟踪文件"))]
+    assert not banned, (
+        "验收报告是结果文件，不得出现逐轮过程章节 %s：新增文件属于过程信息，"
+        "能力归属写进 README / 设计文档，交付物清单写进 §3.1 的测试表" % banned)
+
+    assert "?? " not in report, (
+        "验收报告里出现了 `git status` 的 `??` 输出：未跟踪文件清单是过程信息，"
+        "不属于验收结论")
+
+    for title, body in _report_sections(report):
+        listed = [p for p in evidence if p in body]
+        assert len(listed) <= 1, (
+            "验收报告「%s」一节罗列了 %d 条当前未跟踪路径 %s：一节里成表列"
+            "未跟踪文件就是「本轮新增文件」清单，请删掉，把结论留在能力／交付物"
+            "语境里" % (title, len(listed), listed[:5]))
+
+
+# --------------------------------------------------------------------------- #
+# 4. 运行时状态：AGENTS.md §1 目标锚 / §7 状态持久化的落盘形状
+# --------------------------------------------------------------------------- #
+#
+# 上面三节守护的是「文档里的数字与代码对得上」。这一节守的是**规范本身**：
+# `AGENTS.md` 里有两条只靠自觉执行的条款 ——
+#   * §1「把用户原话目标与验收条件逐条写进 `PROGRESS.md` 的 `objective:` / `accept:`」；
+#   * §2「落盘前自检：`objective` 非空；`accept` 条数 == 验收条数」。
+# 派单时实测全仓 `grep 'objective|accept:' tests/` 零命中：这两条漏写时没有任何
+# 机械信号，只能靠 Lead 自己发现。下面把它们变成断言。
+
+_PROGRESS = os.path.join(_ROOT, "PROGRESS.md")
+_AGENTS = os.path.join(_ROOT, "AGENTS.md")
+
+#: `objective:` 里出现这些就算没写（模板占位符残留）。
+_PLACEHOLDER_MARKS = ("<>", "TODO")
+
+#: `AGENTS.md` §7 明确列为「必含」的四个轮询字段。
+_REQUIRED_STATE_FIELDS = ("step", "updated_at", "lead_poll_at", "poll_count")
+
+#: `teammates` 每项里最要紧的三个键。
+_REQUIRED_TEAMMATE_KEYS = ("id", "subtask", "status")
+
+
+def _field_value(text: str, field: str):
+    """取 YAML 顶层标量字段的值；字段不存在返回 ``None``。
+
+    只认**顶格**的 `field:` —— `PROGRESS.md` 的顶层字段都写在行首，
+    缩进的那些属于 `teammates` 之类的子结构，不能被误当成顶层字段。
+    """
+    m = re.search(r"^%s:[ \t]*(.*)$" % re.escape(field), text, re.MULTILINE)
+    return None if m is None else m.group(1).strip()
+
+
+def _block_lines(text: str, field: str) -> list:
+    """取 `field:` 之后、下一个顶格行之前的缩进行（YAML 块体）。"""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if re.match(r"^%s:[ \t]*$" % re.escape(field), line):
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.strip() and not nxt[:1].isspace():
+                    break
+                body.append(nxt)
+            return body
+    return []
+
+
+def _teammate_entries(text: str) -> tuple:
+    """解析 `teammates:` 段，返回 `(条目列表, 是否声明为空)`。
+
+    兼容两种写法：
+
+    * YAML 缩进列表 —— 每项以 `- id: xxx` 开头，其后的缩进 `key: value` 归该项；
+    * 空段 —— `teammates:` 后面没有缩进行，或直接写 `[]` / `未启用` / `无`。
+    """
+    lines = text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(r"^teammates:[ \t]*", line)), -1
     )
+    if start < 0:
+        return [], True
+    # 注意：冒号后为空**不等于**空段 —— YAML 的块写法就是 `teammates:` 后跟缩进列表。
+    # 只有显式写 `[]` / `未启用` / `无` 才算声明为空；块体为空由下面的 entries 自然得出。
+    if lines[start].split(":", 1)[1].strip() in ("[]", "未启用", "无"):
+        return [], True
+
+    entries, cur = [], None
+    for line in lines[start + 1:]:
+        if line.strip() and not line[:1].isspace():
+            break  # 回到顶格 = 段结束
+        m = re.match(r"^\s*-\s+([A-Za-z_]+):[ \t]*(.*)$", line)
+        if m:
+            cur = {m.group(1): m.group(2).strip()}
+            entries.append(cur)
+            continue
+        m = re.match(r"^\s+([A-Za-z_]+):[ \t]*(.*)$", line)
+        if m and cur is not None:
+            cur[m.group(1)] = m.group(2).strip()
+    return entries, False
+
+
+def test_progress_md_has_objective():
+    """`PROGRESS.md` 必须写清目标与验收：`objective` 非空、`accept` 至少一条。
+
+    `AGENTS.md` §1 要求「开工第一件事：把**用户原话目标**与**验收条件**逐条写进
+    `PROGRESS.md` 的 `objective:` / `accept:`，不许改写」，§2 的落盘前自检又要求
+    「`objective` 非空；`accept` 条数 == 验收条数」。派单时实测全仓没有测试守护
+    这两个字段的形状，于是漏写时没有任何机械信号 —— 这里把「写了」变成断言。
+
+    只校验 `objective:` **那一行**冒号后的内容：目标是一句话，续行属于格式自由，
+    不做限制（`_field_value` 只看行首，续行不会被拼进来）。
+    """
+    assert os.path.isfile(_PROGRESS), (
+        "项目根缺少 PROGRESS.md（AGENTS.md §7：状态只放项目根目录）"
+    )
+    text = _read(_PROGRESS)
+
+    objective = _field_value(text, "objective")
+    assert objective is not None, (
+        "PROGRESS.md 缺少顶层 `objective:` 字段（AGENTS.md §1：objective 是唯一目标来源）"
+    )
+    assert objective, (
+        "PROGRESS.md 的 `objective:` 是空的（AGENTS.md §2：落盘前自检要求 objective 非空）"
+    )
+    hits = [mark for mark in _PLACEHOLDER_MARKS if mark in objective]
+    assert not hits, (
+        "PROGRESS.md 的 `objective:` 仍是模板占位符（含 %s）：%r" % (hits, objective)
+    )
+
+    assert re.search(r"^accept:[ \t]*$", text, re.MULTILINE), (
+        "PROGRESS.md 缺少顶层 `accept:` 字段（AGENTS.md §1：验收条件要逐条写进 accept）"
+    )
+    body = _block_lines(text, "accept")
+    items = [line for line in body if re.match(r"^\s+(?:[-*]|\d+[.)])\s+\S", line)]
+    assert items, (
+        "PROGRESS.md 的 `accept:` 下没有任何条目（AGENTS.md §1 要求逐条列出，至少 1 条）"
+    )
+
+
+def test_progress_md_has_runtime_state_fields():
+    """`PROGRESS.md` 必须带四个轮询字段，且 `poll_count` 是整数。
+
+    `AGENTS.md` §7 把 `step` / `updated_at` / `lead_poll_at` / `poll_count` 列为必含
+    字段，§5 又要求「每轮更新 `lead_poll_at`/`poll_count`，无变化也写」，而 §5 的
+    验收口径是「轮询记录缺失 = 验收不通过」。既然缺失等于验收不通过，就不该只靠
+    人看 —— 这里逐字段断言存在性。
+
+    只对 `poll_count` 做形态校验（规范要求它每轮累加，必须是非负整数）；
+    `lead_poll_at` 允许写 `N/A`（会话刚开始、尚未轮询过），故不校验其格式。
+    其余字段是自由文本，**不做** `len()` 或迭代断言 —— 例如 `next:` 是单行字符串
+    不是列表，按列表处理会写出一条永远红的假守护。
+    """
+    assert os.path.isfile(_PROGRESS), (
+        "项目根缺少 PROGRESS.md（AGENTS.md §7：状态只放项目根目录）"
+    )
+    text = _read(_PROGRESS)
+
+    missing = [f for f in _REQUIRED_STATE_FIELDS if _field_value(text, f) is None]
+    assert not missing, (
+        "PROGRESS.md 缺少 AGENTS.md §7 的必含字段：%s（轮询记录缺失 = 验收不通过）"
+        % missing
+    )
+
+    raw = _field_value(text, "poll_count")
+    assert re.fullmatch(r"\d+", raw or ""), (
+        "PROGRESS.md 的 `poll_count` 不是非负整数：%r（AGENTS.md §5 要求每轮累加）" % (raw,)
+    )
+
+
+def test_progress_md_teammates_entries_have_required_fields():
+    """`teammates` 的每个条目必须含 `id` / `subtask` / `status` 三个键。
+
+    `AGENTS.md` §7 规定 `teammates` 每项要写 id / subtask / status / last_output_at /
+    last_poll_at / poll_count / retry_count / last_error_type / context_tokens /
+    reuse_count。这里只钉最要紧的三键：少了 `status` 就无法判断该成员是否还在跑，
+    少了 `subtask` 就无法判断它在干什么，少了 `id` 就无法对应到具体成员。
+
+    团队未启用时 `teammates` 可能是 `[]` / `未启用` / 整段缺失 —— 这些情况直接
+    **通过**，不 skip：本文件第 52 行的 `_SKIP_RANGE` 与 CI 的「收集数 - passed」
+    契约绑定，多一条 skip 就会打破 `验收报告.md` 的跳过口径。
+    """
+    text = _read(_PROGRESS) if os.path.isfile(_PROGRESS) else ""
+    entries, _empty = _teammate_entries(text)
+    if not entries:
+        return  # 团队未启用 / 空列表：无事可校验
+
+    bad = []
+    for idx, entry in enumerate(entries, 1):
+        missing = [k for k in _REQUIRED_TEAMMATE_KEYS if not entry.get(k)]
+        if missing:
+            bad.append(
+                "第 %d 条（%s）缺 %s" % (idx, entry.get("id") or "<无 id>", missing)
+            )
+    assert not bad, (
+        "PROGRESS.md 的 `teammates` 条目不完整（AGENTS.md §7）：\n  %s" % "\n  ".join(bad)
+    )
+
+
+def test_agents_md_keeps_goal_anchor_section():
+    """`AGENTS.md` 必须保留 §1「目标锚」二级标题，且正文同时提到 objective / accept。
+
+    目的：`AGENTS.md` 会随会话反复精简（本仓已删掉过 `task:` 字段、收紧过轮询
+    阈值）。精简时最容易顺手删掉的就是「目标锚」这一节 —— 它不产生任何代码，
+    删了也没有别的测试会红。这里钉住标题号与两个关键词：删节、改号、或把
+    `objective`/`accept` 两个词从正文里拿掉，都会立刻红。
+
+    只认标题前缀 `## 1. 目标锚`（后面允许带括注，如「（第一优先）」），
+    不要求逐字相等。
+    """
+    assert os.path.isfile(_AGENTS), "项目根缺少 AGENTS.md（团队运行规范）"
+    lines = _read(_AGENTS).splitlines()
+
+    start = next(
+        (i for i, line in enumerate(lines) if re.match(r"^##\s+1\.\s*目标锚", line)), -1
+    )
+    assert start >= 0, (
+        "AGENTS.md 里找不到二级标题 `## 1. 目标锚`（被删掉或被改号了？"
+        "目标锚是 AGENTS.md 的第一优先级条款，不能随精简丢掉）"
+    )
+
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+        len(lines),
+    )
+    body = "\n".join(lines[start + 1:end])
+    assert "objective" in body, "AGENTS.md §1「目标锚」正文里不再提 `objective`"
+    assert "accept" in body, "AGENTS.md §1「目标锚」正文里不再提 `accept`"

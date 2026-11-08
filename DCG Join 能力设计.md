@@ -1,10 +1,10 @@
 # DCG Join 能力设计（RFC v0.3）
 
-> 状态：**已实现（2.2.3）**。本文档描述已落地的行为，不是计划书。
-> 目标版本：**2.2.3**——`$lookup` 3–7 参表连接形态、`dcg.table` 运行时对象、`output.where` / `output.expand` 均已随该版本交付。
+> 状态：已实现（2.2.3）。本文档描述已落地的行为，不是计划书。
+> 目标版本：2.2.3——`$lookup` 3–7 参表连接形态、`dcg.table` 运行时对象、`output.where` / `output.expand` 均已随该版本交付。
 > 语义权威：本文件。实现权威：`dcg/table.py`（473 行）、`dcg/codegen.py`（`_Gen.lookup`、`_lk_slot`、`_pred_rewrite`、`_range_pat`、`_where_cond`、`specs_of`）、`dcg/runtime.py`（`_xp`）、`dcg/schema.py`。两者冲突时以实现为准，本文件凡修订处标 **修订（v0.3）**。
 > 决策来源：用户 2026-11-05 指定「join 的描述放在 `$lookup` 算子里」「⑥ semi/anti 与 ⑦ fanout 都要」「复合键要支持」「非等值用表达式」。
-> v0.1（顶层 `joins` 数组方案）**已作废**；v0.2 是实施基线，v0.3 以实现为准（凡差异处在正文标 **修订（v0.3）**）。
+> v0.1（顶层 `joins` 数组方案）已作废；v0.2 是实施基线，v0.3 以实现为准（凡差异处在正文标 **修订（v0.3）**）。
 
 ---
 
@@ -12,14 +12,14 @@
 
 ### 0.1 问题陈述
 
-schema 只描述「一行输入 → 一行输出」，输入里没有第二张表；而查另一张表（接客户名、按客户聚合、按费率档取系数、用右表存在筛孤儿行）是数据加工里最常见的动作。2.2.2 之前只能把表摊平进每一行（内存与拷贝放大）或在 DCG 外面用 Python 拼（逃出 schema、失去产物与校验）。join 要做的就是把「查表」写回表达式，同时**不把表数据塞进产物**。
+schema 只描述「一行输入 → 一行输出」，输入里没有第二张表；而查另一张表（接客户名、按客户聚合、按费率档取系数、用右表存在筛孤儿行）是数据加工里最常见的动作。2.2.2 之前只能把表摊平进每一行（内存与拷贝放大）或在 DCG 外面用 Python 拼（逃出 schema、失去产物与校验）。join 要做的就是把「查表」写回表达式，同时不把表数据塞进产物。
 
 ---
 
 ## 1. 目标（已达成）
 
 1. 在行内表达式里直接描述「取另一张表的列 / 整行 / 一对多集合」，不新增顶层声明块。
-2. 右表**运行时注入**：`run(data, tables=...)`；不嵌入产物、不写模块级全局。
+2. 右表运行时注入：`run(data, tables=...)`；不嵌入产物、不写模块级全局。
 3. 覆盖 N:1 取列、取整行、多跳、复合键、1:N 数组、1:N 聚合、区间（非等值）、semi/anti、fanout——全部已实现，用例见 §10。
 4. **不含 `$lookup` 的 schema：产物源码与 `run` 签名逐字节不变**（`run(_d)` 单参、不 import `_tm`）。
    **修订（v0.3）**：v0.2 的第 4 条是「两参 `$lookup` 语义不变」。该形态已删除（§3.3），这条换成「无 `$lookup` 的产物不变」——这才是真正需要守住的不变量，由 golden 快照守护。
@@ -35,7 +35,7 @@ schema 只描述「一行输入 → 一行输出」，输入里没有第二张�
 - 区间谓词 + 策略 `all` 的 `bisect` 优化：该组合强制退回逐行扫描（§4.5）。
 - 非 `dict` 右表行的友好报错：现在直接抛 `AttributeError`（§7）。
 
-其中三条是 **已知缺口**（v0.2 承诺过、尚未实现，修复属后续版本，不需 RFC 变更）：谓词返回非布尔不报错（按真值判断，见 §4.5）、`manifest` 缺 `tables` / `lookups`（见 §8）、非 `dict` 右表行报 `AttributeError`（见 §7）。
+其中三条是已知缺口（v0.2 承诺过、尚未实现，修复属后续版本，不需 RFC 变更）：谓词返回非布尔不报错（按真值判断，见 §4.5）、`manifest` 缺 `tables` / `lookups`（见 §8）、非 `dict` 右表行报 `AttributeError`（见 §7）。
 
 ---
 
@@ -48,8 +48,8 @@ run(data)                 # 产物不含表连接：单参，签名不变
 run(data, tables=None)    # 产物含表连接：第二个参数
 ```
 
-- **仅在 schema 里出现 3–7 参 `$lookup` 时**，产物把签名写成 `def run(_d, tables=None)`；否则仍是 `def run(_d)`，源码逐字节不变（golden 快照守护）。
-- `tables` 形状：`{表名: dcg.Table 或 [行, ...]}`。裸行列表在 `_tm` 里被包成 `Table`，**每次调用都重建索引**；性能敏感场景直接传 `Table`，或先 `prepare` 一次再复用。
+- 仅在 schema 里出现 3–7 参 `$lookup` 时，产物把签名写成 `def run(_d, tables=None)`；否则仍是 `def run(_d)`，源码逐字节不变（golden 快照守护）。
+- `tables` 形状：`{表名: dcg.Table 或 [行, ...]}`。裸行列表在 `_tm` 里被包成 `Table`，每次调用都重建索引；性能敏感场景直接传 `Table`，或先 `prepare` 一次再复用。
 - 声明了连接却传 `tables=None` → `TypeError`（文案见 §7）。
 - 多出来的表忽略；同一张表可服务多处 `$lookup`（同规格共用槽位）。
 - 注入的行不被修改；返回的整行 `dict` 是浅拷贝。
@@ -65,18 +65,18 @@ $lookup(键, '表', '右键', '列'[, '模式'[, '策略'[, '谓词']]])
 | 1 | 键 | 是 | 值，或值数组（复合键） |
 | 2 | 表 | 是 | 字符串字面量，`tables` 的键 |
 | 3 | 右键 | 是 | 路径字符串（`'id'` / `'meta.region'`），或路径数组；`null` 表示不建索引（只允许配区间谓词） |
-| 4 | 列 | 否 | 右表列名；**省略或写 `null`** → 返回整行 `dict` |
+| 4 | 列 | 否 | 右表列名；省略或写 `null` → 返回整行 `dict` |
 | 5 | 模式 | 否 | `strict`（默认）/ `loose` |
 | 6 | 策略 | 否 | `one`（默认）/ `first` / `all` |
 | 7 | 谓词 | 否 | 布尔表达式，`$l.` 指左行、`$r.` 指候选右行 |
 
-- 第 2–7 参必须是**字面量**（表名、列名、右键、模式、策略、谓词文本）；不能用表达式拼出表名。
+- 第 2–7 参必须是字面量（表名、列名、右键、模式、策略、谓词文本）；不能用表达式拼出表名。
 - `$lookup` 只能写在 `expr`（以及 `output.where` / `before` / `after` 这些钩子）里。字段的 `value` 只接受 `$` 开头的路径，写 `$lookup` 会报 `value 路径非法`。
 - 第 3 参给数组即复合键，如 `['sku', 'region']`；元素个数不限，但左键的元组长度必须一致，否则永不匹配。
 
 ### 3.3 两参形态已移除（A3 修订）
 
-v0.2 把「两参 `$lookup(o, k)` 保持不变」写成既有约束。2.2.3 已**删除**该形态：接口只保留 3–7 参表连接形态。
+v0.2 把「两参 `$lookup(o, k)` 保持不变」写成既有约束。2.2.3 已删除该形态：接口只保留 3–7 参表连接形态。
 
 编译期报错（`SchemaError`，文案逐字一致；实际输出带定位前缀，如 `out.fields.a.expr: `）：
 
@@ -98,12 +98,12 @@ $lookup 的两参形态（对象取键）已在 2.2.3 移除；取对象字段�
 |---|---|---|
 | 4 参（取列），`one` / `first` | 该列的值 | `null` |
 | 3 参（取整行），`one` / `first` | 右行 `dict`（浅拷贝） | `undefined` |
-| 策略 `all` + 列 | 命中的**非 null** 列值组成的 `list` | `[]` |
+| 策略 `all` + 列 | 命中的非 null 列值组成的 `list` | `[]` |
 | 策略 `all` + 整行 | 行副本 `list` | `[]` |
 | 区间（`pv` / `pr`） | 同取列 / 取整行 | 同取列 / 取整行 |
 
 未命中的差异是刻意的：取整行用 `undefined` 才能配合 `$exists(...)` 写 semi/anti；取列用 `null` 让输出干净。
-**修订（v0.3）**：`all` + 列会**跳过该列为 null 的行**（`Index.ga` 的实现），因此 `$count($lookup(…,'strict','all'))` 数的是「该列非 null 的命中行数」，不是命中行数。要数行请对整行形态取 `$count`。
+**修订（v0.3）**：`all` + 列会跳过该列为 null 的行（`Index.ga` 的实现），因此 `$count($lookup(…,'strict','all'))` 数的是「该列非 null 的命中行数」，不是命中行数。要数行请对整行形态取 `$count`。
 
 ### 3.5 Python 侧 API（`dcg.table`）
 
@@ -123,12 +123,12 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 | `bind` | `bind(specs, tables)` | 只做规格匹配与槽位绑定；缺索引直接报错 |
 | `specs_of` | `specs_of(schema) -> list[dict]` | schema 需要的索引规格，顺序 = `$lookup` 首次出现顺序 |
 
-- 规格项：`{"table", "key", "mode", "strategy", "kind", "hi"}`，`kind` 为 `"hash"` / `"range"`。`_spec_parts` 保留了元组分支，但元组没有表名，`prepare` 会报 `规格缺少表名`——**实际只接受 dict 形态**。
+- 规格项：`{"table", "key", "mode", "strategy", "kind", "hi"}`，`kind` 为 `"hash"` / `"range"`。`_spec_parts` 保留了元组分支，但元组没有表名，`prepare` 会报 `规格缺少表名`——实际只接受 dict 形态。
 - 槽位命名：`prepare` / `bind` 把索引挂成 `Table` 的属性 `s0`、`s1`…（顺序即规格顺序）；生成码里对应局部名 `_i0`、`_i1`…。
-- 索引只存**行引用**，不复制行；列不建索引，探测拿到行之后 `row.get(col)`。`Index.g` / `Index.a` / `Index.gv` 返回的是行对象或索引内部列表**本体**（热路径不复制，只读）；需要能安全改写的副本请用 `gr` / `gar`。
+- 索引只存行引用，不复制行；列不建索引，探测拿到行之后 `row.get(col)`。`Index.g` / `Index.a` / `Index.gv` 返回的是行对象或索引内部列表本体（热路径不复制，只读）；需要能安全改写的副本请用 `gr` / `gar`。
 - `keep_rows=False` + `release()` 支持「建完索引就丢掉行」。`prepare(release=True)` 对这类 `Table` 自动释放；`_tm` 不释放。行数据释放后再建索引（`index()` 或 `range()`）会抛 `RuntimeError: Table 的行数据已释放（keep_rows=False），无法再建索引`——不能静默建成空索引。
 - `Index.agg(col, kind)`：整桶预聚合，`kind ∈ sum / count / max / min / avg`，按 `(col, kind)` 缓存在 `Index._agg`，只对 `strategy='all'` 有意义；返回 `{键: 值}`。空桶 `sum` / `count` 记 `0`，其余记 `None`（§4.3）。未知 `kind` 抛 `ValueError`（不再静默当成 `avg`）。
-- `Index.aggs(k, col, kind)`：**单键**预聚合，`(col, kind)` 二级缓存 + 探测后的键为一级键；未命中桶时按同上口径返回。它刻意复用运行时扫描函数 `_sm` / `_ct` / `_mx` / `_mn` / `_av`，保证与 `$sum(数组)` 一类走扫描的结果**逐值同口径**（布尔、`null`、非数值元素、空桶都对齐）。生成码在可证等价的形态上直接发它（§4.3）。
+- `Index.aggs(k, col, kind)`：单键预聚合，`(col, kind)` 二级缓存 + 探测后的键为一级键；未命中桶时按同上口径返回。它刻意复用运行时扫描函数 `_sm` / `_ct` / `_mx` / `_mn` / `_av`，保证与 `$sum(数组)` 一类走扫描的结果逐值同口径（布尔、`null`、非数值元素、空桶都对齐）。生成码在可证等价的形态上直接发它（§4.3）。
 - `prepare` / `bind` / `_tm` 遇到未注入的表名抛 `TypeError: 表 'x' 未注入；已注入：[...]`，不甩裸 `KeyError`。
 
 ---
@@ -151,7 +151,7 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 
 | 策略 | 右表键重复时 |
 |---|---|
-| `one`（默认） | **建索引时**抛 `ValueError`（文案见 §7） |
+| `one`（默认） | 建索引时抛 `ValueError`（文案见 §7） |
 | `first` | 保留首条 |
 | `all` | 桶里存列表，返回全部匹配 |
 
@@ -167,12 +167,12 @@ $max(...) / $min(...) / $average(...)
 
 - 实测：`$sum([]) = 0`、`$count([]) = 0`；`$average([])` / `$max([])` / `$min([])` 为 `undefined`（落到 `optional` 字段上归一成 `null`）。
 - 运行时层有预聚合入口 `Index.agg(col, kind)`（整桶批量，§3.5）与 `Index.aggs(k, col, kind)`（单键），把「每行遍历 N 条」变成「每行一次 dict 查找」。
-- **生成码侧自动改写（2.2.3 起）**：`$sum` / `$count` / `$max` / `$min` / `$average` 的实参若恰是 `$lookup(键, '表', '右键', '列', 'strict'|'loose', 'all')` 且**不带谓词**，编译期改发 `_i0.aggs(k, 'col', 'sum')`，不再生成 `$sum(_i0.ga(k, 'col'))` 那样的整轮扫描。判据是「可证等价」，其余形态一律回落扫描：
+- 生成码侧自动改写（2.2.3 起）：`$sum` / `$count` / `$max` / `$min` / `$average` 的实参若恰是 `$lookup(键, '表', '右键', '列', 'strict'|'loose', 'all')` 且不带谓词，编译期改发 `_i0.aggs(k, 'col', 'sum')`，不再生成 `$sum(_i0.ga(k, 'col'))` 那样的整轮扫描。判据是「可证等价」，其余形态一律回落扫描：
   - 策略不是 `all`（`one` / `first` 没有桶集合）；
   - 带第 7 参谓词（只有 `qa` / `q` 支持）；
   - 第 4 参缺省或写 `null`（整行聚合，元素是对象，无扫描等价物）；
   - 下标点 5 参等值形态（`$lookup(k,'t','rk')` 这类不带列的写法）。
-- 等价性靠 `Index.aggs` 复用运行时扫描函数保证，因此 `evidence/join_bench.py` 的 `agg1n`（生成码路径）与 `agg1n_scan`（`Table` 直连扫描）**不再是同一问题的两个实现**：2.2.3 之后 `agg1n` 已走预聚合，两者数值应当接近；`agg1n_scan` 保留作为「不开预聚合」的对照下界。
+- 等价性靠 `Index.aggs` 复用运行时扫描函数保证，因此 `evidence/join_bench.py` 的 `agg1n`（生成码路径）与 `agg1n_scan`（`Table` 直连扫描）不再是同一问题的两个实现：2.2.3 之后 `agg1n` 已走预聚合，两者数值应当接近；`agg1n_scan` 保留作为「不开预聚合」的对照下界。
 
 ### 4.4 多跳
 
@@ -187,14 +187,14 @@ $lookup($.region, 'rates', 'region', 'rate',
 ```
 
 - `$l.` = 左行（当前行）；`$r.` = 候选右行；`$.` 等价于 `$l.`。编译期由 `_pred_rewrite` 把 `$l.x` / `$r.x` 换成 `_l0` / `_r0`，再映射成 `R['x']` / `_r['x']`。
-- 执行：先按等值前缀（第 1 / 3 参）取候选集（`Index._cand`），再用谓词过滤。第 3 参传 `null` 时对全表扫描，但 `null` 右键**只允许区间谓词**——等值连接在编译期就报错。
+- 执行：先按等值前缀（第 1 / 3 参）取候选集（`Index._cand`），再用谓词过滤。第 3 参传 `null` 时对全表扫描，但 `null` 右键只允许区间谓词——等值连接在编译期就报错。
 - 谓词在构建期编译成产物里的 `(lambda _l,_r: …)`，不出现 `eval`。
-- **区间快路径**：谓词形状恰好是 `$r.lo <= x and x < $r.hi`（含 `$r.hi = null or x < $r.hi` 变体）时，`_range_pat` 识别它并改用 `RangeIndex`（按 `lo` 排序 + `bisect_right`，`hi` 为 `null` 当 `+inf`）。识别不到该图样就退回逐行扫描候选。
+- 区间快路径：谓词形状恰好是 `$r.lo <= x and x < $r.hi`（含 `$r.hi = null or x < $r.hi` 变体）时，`_range_pat` 识别它并改用 `RangeIndex`（按 `lo` 排序 + `bisect_right`，`hi` 为 `null` 当 `+inf`）。识别不到该图样就退回逐行扫描候选。
   - 策略为 `all` 时：右键给了等值/前缀键的，用哈希索引先过滤再逐行判定（语义不变，是「等值前缀 + 区间条件」的常用写法）；右键为 `null` 的，直接走区间索引的 `all` 形态 `pva` / `pra`（`RangeIndex.pick_all` 取全部重叠区间）。
-- **修订（v0.3）**：谓词**按真值判断**，返回非布尔不报错。v0.2 承诺的「返回非布尔 → 运行期 `TypeError`」没有实现（`Index.q` / `Index.qa` 里就是 `if pred(left, r)`）。写谓词时请自己保证返回布尔。
+- **修订（v0.3）**：谓词按真值判断，返回非布尔不报错。v0.2 承诺的「返回非布尔 → 运行期 `TypeError`」没有实现（`Index.q` / `Index.qa` 里就是 `if pred(left, r)`）。写谓词时请自己保证返回布尔。
 - 复杂度：有等值前缀 ≈ 索引查找；右键 `null` + 区间 = O(左行 × log 右表)；纯扫描形态 O(左行 × 右表行)，只适合小表。
-- 区间形态的口径（读结果时容易踩）：①第 1 参（左键）不参与区间匹配，区间只按谓词里的 `$l.` 表达式取值；②`lo` 行为 `null` 的右行不进区间索引，永远不会被命中；③区间允许重叠时，`pick` 从 `lo` 最大的一侧往前扫，命中 **`lo` 最大**的那一行（后写的档位覆盖先写的），`pick_all` 与 `pva` / `pra` 返回全部重叠区间（按 `lo` 升序）；④`strategy='one'` 不做「只应有一行」的校验。
-- 取值口径：右行缺该列时取到 `null`（与「列存在但值为 `null`」不可区分）；`Index.g` / `Index.a` 返回的是右表的行引用与内部列表本体，**只读**，就地修改会污染同一份索引。
+- 区间形态的口径（读结果时容易踩）：①第 1 参（左键）不参与区间匹配，区间只按谓词里的 `$l.` 表达式取值；②`lo` 行为 `null` 的右行不进区间索引，永远不会被命中；③区间允许重叠时，`pick` 从 `lo` 最大的一侧往前扫，命中 `lo` 最大的那一行（后写的档位覆盖先写的），`pick_all` 与 `pva` / `pra` 返回全部重叠区间（按 `lo` 升序）；④`strategy='one'` 不做「只应有一行」的校验。
+- 取值口径：右行缺该列时取到 `null`（与「列存在但值为 `null`」不可区分）；`Index.g` / `Index.a` 返回的是右表的行引用与内部列表本体，只读，就地修改会污染同一份索引。
 
 ### 4.6 `output.where` 与 `output.expand`
 
@@ -204,11 +204,11 @@ $lookup($.region, 'rates', 'region', 'rate',
            "expand": "emails"}
 ```
 
-- `where`：逐行布尔表达式，作用在**输入行**上（`$.` / `$l.` 指当前输入行）；`$r.` 在 `where` 里被编译期拒绝（那里没有右行）。假值与 `undefined` 的行被丢弃。产物里是 `_d=[R for R in _d if (…)]`。
+- `where`：逐行布尔表达式，作用在输入行上（`$.` / `$l.` 指当前输入行）；`$r.` 在 `where` 里被编译期拒绝（那里没有右行）。假值与 `undefined` 的行被丢弃。产物里是 `_d=[R for R in _d if (…)]`。
 - 旧版本用 `filter` 表示逐行钩子并已废弃，故新键名用 `where`，不复用 `filter`。
-- `expand`：指定一个 `out.fields` 里已声明的字段名。该字段是数组时一行展开成 N 行（其余字段复制），空数组丢弃该行；非数组（含 `null` / 缺失）按单元素保留一行。只允许 `output.shape` 为 `"list"` / `"rows"`。实现是 runtime helper `_xp(rows, col, pos)`：`shape="list"` 的行是**位置行**，`pos` 指出目标列在行里的下标（编译期由 `_Gen._expand_pos` 算出；单字段扁平形态为 `None`，此时行本身就是该列的值）。
+- `expand`：指定一个 `out.fields` 里已声明的字段名。该字段是数组时一行展开成 N 行（其余字段复制），空数组丢弃该行；非数组（含 `null` / 缺失）按单元素保留一行。只允许 `output.shape` 为 `"list"` / `"rows"`。实现是 runtime helper `_xp(rows, col, pos)`：`shape="list"` 的行是位置行，`pos` 指出目标列在行里的下标（编译期由 `_Gen._expand_pos` 算出；单字段扁平形态为 `None`，此时行本身就是该列的值）。
 - 实际顺序：`input.source` → 槽位绑定（`_T` / `_i0…`）→ `output.before` → `output.where` → 行循环（含 `$lookup`）→ shape 组装 → `output.expand` → `output.after`。
-- **修订（v0.3）**：v0.2 说 `where` / `expand` 都在「行循环之后、shape 组装之前」。实际 `where` 在行循环**之前**——被过滤掉的行**不会**执行 `$lookup`（semi/anti 因此更便宜）；`expand` 在 shape 组装**之后**（展开的对象是输出行）。
+- **修订（v0.3）**：v0.2 说 `where` / `expand` 都在「行循环之后、shape 组装之前」。实际 `where` 在行循环之前——被过滤掉的行不会执行 `$lookup`（semi/anti 因此更便宜）；`expand` 在 shape 组装之后（展开的对象是输出行）。
 
 ### 4.7 与 `output.before` / `after` 的关系
 
@@ -264,7 +264,7 @@ def run(_d, tables=None):
 
 ### 6.1 档位与查询分类
 
-右表体量三档：**1 000 / 10 000 / 1 000 000** 行。左表默认 200 000 行（CI 档 50 000 行）。
+右表体量三档：1 000 / 10 000 / 1 000 000 行。左表默认 200 000 行（CI 档 50 000 行）。
 
 | 类别 | 含义 | 对应 case |
 |---|---|---|
@@ -284,11 +284,11 @@ def run(_d, tables=None):
 
 | 项 | 口径 |
 |---|---|
-| 采样 | 每项 warmup 1 次（右表 > 200 000 行时 2 次）后采样，取**中位数**；CI 档与 `--full` 档都是 `repeat=3` |
+| 采样 | 每项 warmup 1 次（右表 > 200 000 行时 2 次）后采样，取中位数；CI 档与 `--full` 档都是 `repeat=3` |
 | GC | 采样段 `gc.collect()` + `gc.disable()`，`finally` 恢复；`meta.gc_disabled = true`。不关的话大表上分代 GC 会随机落进计时窗口，实测极差 44% → 7% |
 | 吞吐 | `us_per_row = median_ms × 1000 / 左表行数` |
-| 建索引 | `build_ms`（建表 + 建索引的墙钟，一次性，**不在** `median_ms` 里） |
-| 内存 | 拆两列：`peak_build_mb`（建表 + 建索引）与 `peak_run_mb`（一次 run）。**两列不可跨层比较**——e2e 的 `peak_run_mb` 由左表输出组装支配，与右表规模几乎无关。右表 > 200 000 行时都记 `n/a`（`MEM_LIMIT_ROWS`） |
+| 建索引 | `build_ms`（建表 + 建索引的墙钟，一次性，不在 `median_ms` 里） |
+| 内存 | 拆两列：`peak_build_mb`（建表 + 建索引）与 `peak_run_mb`（一次 run）。两列不可跨层比较——e2e 的 `peak_run_mb` 由左表输出组装支配，与右表规模几乎无关。右表 > 200 000 行时都记 `n/a`（`MEM_LIMIT_ROWS`） |
 | 扇出 | `fanout` = 该 case 在右表上的平均每键行数。`agg1n`/`agg1n_scan` 的桶数由 `_n_oid()` 钉在 `FANOUT = 50`，三档一致，否则桶宽变化会被误读成「连接随右表规模劣化」 |
 | 内存预检 | `(右表行数 + 左表行数) × 420 B` 超过可用内存 70% 时该组合标 `skipped`，不硬跑；可用内存取 `min(物理可用, cgroup 限额)` |
 | 随机性 | 数据全为确定性算术式（不依赖 `random`），`meta.random = false` |
@@ -300,9 +300,9 @@ def run(_d, tables=None):
 
 > 下表每一格都来自 `join-bench` artifact，对应 run `42196979057`（见 §6.4.1）。本地跑出的数字不填在这里。
 >
-> 表内「中位数 / us_per_row / peak_run_mb」取 **e2e 层**（`dcg.generate` → `exec` → `run(data, tables=...)`）；`build_ms` 与 `peak_build_mb` 取 `runtime` 层（直连 `dcg.table`）的同批测量，建表 + 建索引与层无关。两层的差不能一律读成「生成码固定开销」：它至少含生成码开销、e2e 多出来的左表输出组装（`peak_run_mb` 的 3.8–5.2 MB）、case 特有算法差三部分。
+> 表内「中位数 / us_per_row / peak_run_mb」取 e2e 层（`dcg.generate` → `exec` → `run(data, tables=...)`）；`build_ms` 与 `peak_build_mb` 取 `runtime` 层（直连 `dcg.table`）的同批测量，建表 + 建索引与层无关。两层的差不能一律读成「生成码固定开销」：它至少含生成码开销、e2e 多出来的左表输出组装（`peak_run_mb` 的 3.8–5.2 MB）、case 特有算法差三部分。
 >
-> `e2e` 计时前先 `dcg.prepare(dcg.specs_of(schema), tables)` 建好索引（传裸列表时 `_tm` 每次都重包 `Table`、索引幂等缓存失效，会把「建索引 + 连接」一起计进去），建索引耗时单独记在 `build_ms`。`agg1n_scan` 只有 `runtime` 层，是「不开预聚合」的对照下界；**2.2.3 起生成码已自动把 `$sum/$count/$max/$min/$average($lookup(…,'all'))` 改写成 `Index.aggs`**（§4.3），故 e2e `agg1n` 三档 **11.605 / 11.995 / 14.436 ms** 比改写前的 110.815 / 141.036 / 571.731 ms 降 **89% / 92% / 97%**，而同期 `agg1n_scan` 仍是 64.539 / 93.094 / 474.557 ms。
+> `e2e` 计时前先 `dcg.prepare(dcg.specs_of(schema), tables)` 建好索引（传裸列表时 `_tm` 每次都重包 `Table`、索引幂等缓存失效，会把「建索引 + 连接」一起计进去），建索引耗时单独记在 `build_ms`。`agg1n_scan` 只有 `runtime` 层，是「不开预聚合」的对照下界；**2.2.3 起生成码已自动把 `$sum/$count/$max/$min/$average($lookup(…,'all'))` 改写成 `Index.aggs`**（§4.3），故 e2e `agg1n` 三档 **11.605 / 11.995 / 14.436 ms** 比改写前的 110.815 / 141.036 / 571.731 ms 降 89% / 92% / 97%，而同期 `agg1n_scan` 仍是 64.539 / 93.094 / 474.557 ms。
 >
 > `range_pred` 两层算法不同：`runtime` 走 `RangeIndex.pick` → `bisect_right`，`e2e` 只能「等值前缀（`region`）+ 谓词」并发 `Index.qa` 扫描；所以该行 e2e 绝对值不代表区间索引快路径，只是「生成器侧不支持区间索引」的现状记录。
 
@@ -345,9 +345,9 @@ def run(_d, tables=None):
 
 两点读表须知：
 
-- `range_pred` 的右表是固定的 200 档（每档 5 000 宽），**不随 `--right` 变化**；该行在三个档位下数值应基本一致（实测 runtime 8.573 / 8.798 / 8.252 ms），出现差异说明档位参数泄漏进了 case。
+- `range_pred` 的右表是固定的 200 档（每档 5 000 宽），不随 `--right` 变化；该行在三个档位下数值应基本一致（实测 runtime 8.573 / 8.798 / 8.252 ms），出现差异说明档位参数泄漏进了 case。
 - 1e6 档在本次运行里**没有出现 `skipped`**：内存预检按 `(左 + 右) × 420 B` 估约 441 MB，未撞 70% 可用内存线，六个 case 全部跑完；`peak_*` 列按口径记「不采集（超 tracemalloc 档）」，不是跑失败。
-- `build_ms` 在 1e6 档是 0.41–0.65 s，比 `median_ms` 还大——**建索引是一次性成本，跨查询复用才划算**；§5.2 的 `dcg.prepare` / `bind` 就是为这条服务的。
+- `build_ms` 在 1e6 档是 0.41–0.65 s，比 `median_ms` 还大——建索引是一次性成本，跨查询复用才划算；§5.2 的 `dcg.prepare` / `bind` 就是为这条服务的。
 
 ### 6.5 CI 落地方式
 
@@ -356,7 +356,7 @@ def run(_d, tables=None):
 - 触发：`if: github.event_name != 'pull_request'`——push 到主分支与 `workflow_dispatch` 都跑，PR 不跑（省 runner）。
 - 步骤：`pip install -e .` → `python -X utf8 evidence/join_bench.py --ci --json join-bench.json`；`workflow_dispatch` 输入 `full=true` 时追加 `--full`（含 1e6 档；采样数仍是 3，1e6 档首个样本系统性偏低，`repeat=1` 会取到偏小的那个数）。
 - 上传：`actions/upload-artifact`，`name: join-bench`、`path: join-bench.json`、`if: always()`、`if-no-files-found: warn`、保留 14 天。
-- 该 job **不挂 `needs`、不进任何门禁**。基准数字有噪声，用绝对阈值卡门禁只会制造假失败；它的职责是产出可追溯的指标，不是判定通过与否。
+- 该 job 不挂 `needs`、不进任何门禁。基准数字有噪声，用绝对阈值卡门禁只会制造假失败；它的职责是产出可追溯的指标，不是判定通过与否。
 
 ---
 
@@ -397,7 +397,7 @@ def run(_d, tables=None):
 | 规格缺表名 | `TypeError` | `规格缺少表名` |
 | 模式非法（运行期） | `ValueError` | `mode 必须是 'strict' 或 'loose'，得到 'x'` |
 | 策略非法（运行期） | `ValueError` | `strategy 必须是 'one' / 'first' / 'all'，得到 'x'` |
-| 右表行非 `dict` | `AttributeError` | `'list' object has no attribute 'get'`（**未做友好包装**，见 §2） |
+| 右表行非 `dict` | `AttributeError` | `'list' object has no attribute 'get'`（未做友好包装，见 §2） |
 
 **修订（v0.3）**：v0.2 的这张表带 `join:` 前缀、带表名与行号（如 `join: 表 'customers' 的第 3 行不是 dict（得到 list）`）。实现没有这些前缀：索引层的错误只知道自己手里的键，拿不到「第几行」。上表以实现为准。
 
@@ -406,7 +406,7 @@ def run(_d, tables=None):
 ## 8. manifest 与可复现
 
 - manifest 键集（2.2.3）：`name`、`schema_sha1`、`artifact`、`trace_artifact`、`artifact_sha256`、`generator_version`、`runtime_helper_hash`、`lines`、`chars`、`cython`；另有侧车 `<name>.manifest.json`。
-- **未新增** `tables` / `lookups` 键（v0.2 的计划未落地）。理由：表名与列名已经出现在 `schema_sha1` 覆盖的表达式文本里，单独再记一份没有消费者——产物运行时才注入表，构建期根本没有表对象。
+- 未新增 `tables` / `lookups` 键（v0.2 的计划未落地）。理由：表名与列名已经出现在 `schema_sha1` 覆盖的表达式文本里，单独再记一份没有消费者——产物运行时才注入表，构建期根本没有表对象。
 - 不记录表数据、不记录表哈希（构建期没有表）。
 - 运行时数据漂移不在校验范围：换一份右表数据，产物哈希不变。
 - 产物与 `dcg.runtime` 的绑定由 `runtime_helper_hash` 覆盖；join 相关 helper 的增删会改变该哈希，进而使旧产物在新版本上校验失败——这是预期的。
@@ -415,10 +415,10 @@ def run(_d, tables=None):
 
 ## 9. 兼容与版本
 
-- **两参 `$lookup` 已移除**，这是 2.2.3 唯一的破坏性变更。升级检查清单：全局搜 `$lookup(`，凡参数个数 < 3 的改成 `$` 路径（§3.3 迁移表）。
+- 两参 `$lookup` 已移除，这是 2.2.3 唯一的破坏性变更。升级检查清单：全局搜 `$lookup(`，凡参数个数 < 3 的改成 `$` 路径（§3.3 迁移表）。
 - 无 `$lookup` 的 schema：产物字节不变（golden 快照守护）。
 - 3–7 参形态需要 DCG ≥ 2.2.3；更早版本读到会报参数个数错误。
-- **风险：产物依赖私有名 `dcg.table._tm`。** 生成码是 `from dcg.table import _tm as _dot`，`_tm` 一旦改名，所有已生成的含表连接产物立即 `ImportError`。要么把 `_tm` 转为公开别名并长期保留，要么接受「产物必须重新生成」的约定——2.2.3 采用后者，因此该名不得随意改。
+- 风险：产物依赖私有名 `dcg.table._tm`。 生成码是 `from dcg.table import _tm as _dot`，`_tm` 一旦改名，所有已生成的含表连接产物立即 `ImportError`。要么把 `_tm` 转为公开别名并长期保留，要么接受「产物必须重新生成」的约定——2.2.3 采用后者，因此该名不得随意改。
 - `generate(..., cython=True)` 对含表连接的 schema：仍生成 Cython 形态，但 `$lookup` 走 runtime helper（Python 层调用），不承诺额外加速。
 - `runtime.HELPERS` 当前 98 项、`runtime.__all__` 当前 108 项；`_xp` 是 `output.expand` 的 helper。两者都是 `runtime_helper_hash` 的输入，增减会波及所有产物的校验。
 
