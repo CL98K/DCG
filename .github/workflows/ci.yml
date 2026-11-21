@@ -168,6 +168,9 @@ jobs:
 
       # pytest 8+ 不支持 3.8，pytest 9.x 需要 3.9+。
       # 这里显式钉住，而不是让 pip 自己解析 —— 解析失败时报错信息非常难读。
+      # 本 job 因此仍逐个版本钉 pytest、不走 `[dev]` extra（`dev` extra 现已是
+      # `jsonata-python>=0.7`，但它的 `pytest>=7` 会解析到不支持 3.8/3.9 的新版）；
+      # 「dev extra 装得上」这件事改由 `cross-os` job（全 3.13）走 `.[dev]` 来证。
       - name: install deps
         run: |
           python -m pip install --upgrade pip
@@ -365,18 +368,21 @@ jobs:
           python-version: "3.13"
           allow-prereleases: false
 
-      # 与 `test` job 走同一条安装路径（`pip install -e .`），但测试依赖单独装：
-      # pyproject.toml 的 `dev` extra 写的是 `jsonata>=0.7`，而 PyPI 上 `jsonata`
-      # 这个发行名只发到 0.2.5（0.7.x 属于另一个发行名 `jsonata-python`），
-      # 所以 `pip install -e .[dev]` 在这里必然解析失败。直接装 `jsonata-python`：
-      # 它安装的顶层模块名就是 `jsonata`，正是 `pytest.importorskip("jsonata")` 要的。
-      # 装成 0.2.x 的 `jsonata` 反而更糟：那个版本没有 `Jsonata` 类，
-      # 会把一条「跳过」变成一条「红」。
+      # 这个 job 走 `.[dev]`，是**CI 里唯一一条真正安装 dev extra 的腿**，刻意如此：
+      # 早前 `pyproject.toml` 的 `dev` extra 写错发行名（`jsonata>=0.7`；PyPI 上
+      # `jsonata` 这个发行名只发到 0.2.5，0.7.x 属于另一个发行名 `jsonata-python`），
+      # 而当时没有任何 job 装 `.[dev]`、全都绕开直接装 `jsonata-python`，所以那个
+      # 错名长期没人触发、也就长期没被发现。现在 extra 已是
+      # `jsonata-python>=0.7`（import 名仍是 `jsonata`，正是
+      # `pytest.importorskip("jsonata")` 要的），这里真装一遍，让「dev extra 装得上」
+      # 这件事有 CI 证据。装成 0.2.x 的 `jsonata` 反而更糟：那个版本没有 `Jsonata`
+      # 类，会把一条「跳过」变成一条「红」。
+      # 这里敢用 extra：cross-os 两条腿都固定 3.13，`pytest>=7` 能解析到最新版，
+      # 不会踩 `test` job 里 3.8/3.9 的上限问题。
       - name: install deps
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pytest>=7" "jsonata-python>=0.7"
-          python -m pip install -e .
+          python -m pip install -e ".[dev]"
 
       # 显式 `shell: bash`：GitHub Actions 的默认 shell 在 ubuntu/macos 是 bash、
       # 在 windows 是 pwsh，同一段脚本在两种 shell 里语法不通用（`set +e`、
@@ -560,25 +566,42 @@ jobs:
                   % (missing, extra, SRC, SRC))
           PY
 
-      # 二进制漂移检测（只警告、不失败）。
+      # 二进制漂移检测（三种结局：两红一黄，硬失败）。
       #
       # 4 个产物已经入库，但 CI 重建后从不与入库版本比对：Rust 源码改了、产物忘了
       # 提交，测试跑的还是旧二进制，而上面那步只验「能导入、导出集合等于
-      # `accel_matrix.EXPECTED_EXPORTS`」——旧产物同样满足。跨平台重建不可能字节
-      # 相同（编译器/链接器版本不同），所以这里比的是**本平台同名产物**与
-      # `git show HEAD:` 的 sha256，不一致只发 warning annotation 提示
-      # 「若确为源码变更请提交新产物」。
+      # `accel_matrix.EXPECTED_EXPORTS`」——旧产物同样满足。所以这里比的是
+      # **本平台同名产物**与 `git show HEAD:` 的 sha256。
+      #
+      # 为什么同平台字节不同就一定是「产物没回填」：这只 step 在每台 runner 上只跟
+      # 自己平台的那一份比。同一套源码 + 同一套编译器/链接器参数（`build_accel.py`
+      # 固定）重编译应当字节相同；不同平台之间不比较（早先「跨平台重建不可能字节
+      # 相同，所以只能 warning」的判断是错的——正是拿错了比较对象）。
+      #
+      # 三档语义，两条红一条黄：
+      #   * `accel artifact missing`（构建后文件不存在）→ ERROR + exit 1。
+      #     上面的 `build accel` 本该已经失败；走到这里还缺文件，说明构建根本没
+      #     产出，红是正确的。
+      #   * `accel artifact untracked`（`git show HEAD:` 失败 = 尚未入库）
+      #     → **WARNING + exit 0**。新加平台产物、第一次提交之前的分支上不该红；
+      #     一旦入库，后续任何字节差异都落进下一档。这条**故意不升级**，改它之前
+      #     先想清楚「首提交前的分支全红」是不是你要的。
+      #   * `accel binary drift`（同平台 fresh 与入库件字节不同）→ ERROR + exit 1。
+      #     annotation 文案里直接给可照抄的修复指令。
       #
       # `PYTHONIOENCODING`（CI run 42326765289 实测）：Windows runner 的默认 stdout
       # 编码是 cp1252，下面的 annotation 文案含中文，不设就会在 `print` 处抛
       # `UnicodeEncodeError: 'charmap' codec can't encode characters in position
-      # 58-74` → 进程 exit 1。**这一步本该「只发 warning 不失败」，却因此把整个
+      # 58-74` → 进程 exit 1。早先这一步只该 warning，却因此把整个
       # `accel (windows-latest)` job 弄红，连带 `resolve accel artifact coordinates`
-      # 与 `upload accel binary` 全被 skip，那一轮少了 `accel-windows-x64` 产物。**
+      # 与 `upload accel binary` 全被 skip，那一轮少了 `accel-windows-x64` 产物。
+      # 现在它本来就该因 missing/drift 失败，但**失败必须是语义决定的**：要么因
+      # 漂移而红，要么绿，**绝不能因为编码问题而红**——否则红的原因不可信，真漂移
+      # 会被当成「又是那个编码坑」被忽略。
       # 用 step 级 `env` 而不是在 Python 里 `sys.stdout.reconfigure()`：`env` 覆盖
       # 该 step 的全部子进程（含 `python build_accel.py` 与第三方库的打印），
       # `reconfigure` 只管当前进程且一旦有代码提前缓存 `sys.stdout` 就失效。
-      - name: warn when the shipped binary drifts from a fresh build
+      - name: fail when the shipped binary drifts from a fresh build
         shell: bash
         env:
           PYTHONIOENCODING: utf-8
@@ -594,21 +617,31 @@ jobs:
 
           name = build_accel.artifact_name()
           rel = "dcg/_accel/" + name
+          # 分支 1/3：构建后文件不存在 = 构建没产出，红。
           if not os.path.isfile(rel):
-              print("::warning title=accel artifact missing::%s 构建后不存在" % rel)
-              sys.exit(0)
+              print("::error title=accel artifact missing::%s 构建后不存在；"
+                    "`build accel` 这步本该已经失败，请先看它的日志" % rel)
+              sys.exit(1)
           fresh = hashlib.sha256(open(rel, "rb").read()).hexdigest()
           try:
               old = subprocess.run(["git", "show", "HEAD:" + rel],
                                    capture_output=True, check=True).stdout
           except subprocess.CalledProcessError:
-              print("::warning title=accel artifact untracked::%s 尚未入库" % rel)
+              # 分支 2/3：尚未入库 = 首次引入该平台产物，黄，不阻断。
+              print("::warning title=accel artifact untracked::%s 尚未入库；"
+                    "首次提交前的分支上不算漂移" % rel)
               sys.exit(0)
           shipped = hashlib.sha256(old).hexdigest()
           print("%s fresh=%s shipped=%s" % (name, fresh[:16], shipped[:16]))
+          # 分支 3/3：同平台 fresh 与入库件字节不同 = 源码改了产物没回填，红。
           if fresh != shipped:
-              print("::warning title=accel binary drift::%s 与入库版本字节不同；"
-                    "若本次改动涉及 dcg/_accel/src/*.rs，请重新构建并提交产物" % rel)
+              print("::error title=accel binary drift::%s 与入库版本字节不同（本平台"
+                    " fresh 与 HEAD 比，不存在跨平台差异）。修复：改了 "
+                    "dcg/_accel/src/*.rs 就必须在**本机同平台**重新构建，并把 "
+                    "dcg/_accel/%s 与源码一起提交；纯文档/测试改动不该触发这条，"
+                    "若确实没改 Rust 却被触发，说明入库产物与当前源码不同步，同样"
+                    "需要重建回填。" % (rel, name))
+              sys.exit(1)
           PY
 
       # 四个平台都上传本平台产物（早先只传 macOS）。

@@ -309,3 +309,327 @@ def test_manifest_in_covers_rust_rebuild_inputs():
         "（常见原因：缺 `recursive-include dcg/_accel *.rs *.toml build.rs`，"
         "或 `global-exclude *.py[cod]` 把 `*.pyd` 一起排掉了）" % dropped
     )
+
+
+# ------------------------------------------------------ PEP 621 项目元数据
+#
+# 下面 5 个用例守 `pyproject.toml` 的「元数据骨架」。这些键**没有任何构建期
+# 校验**：漏写 `readme`、把 `dev` 依赖写成 PyPI 上不存在的发行名、把解释器区间
+# 写错、`[project.urls]` 少一个键，`pip wheel` 全都照样 rc=0，只有装包的人在
+# PyPI 项目页上才能发现 —— 正是本文件开头说的那类「静默缺东西」缺陷，故在此固化。
+#
+# 3.8 / 3.9 / 3.10 没有 `tomllib`，与 `test_package_data_still_ships_binaries()`
+# 同策：分支里改做**原文**断言（`_raw_pyproject()`），证明的是同一件事，而不是
+# 给本文件再养一个迷你 TOML parser。
+
+
+def _project() -> dict:
+    """`[project]` 表（结构化）。只在 `tomllib` 可用时调用。"""
+    with io.open(_PYPROJECT, encoding="utf-8") as fh:
+        return tomllib.loads(fh.read())["project"]
+
+
+def _section_text(header: str) -> str:
+    """取某个表头的原文段（到下一个 `[` 表头为止），**并丢掉整行注释**。
+
+    注释必须丢：`[project]` 的 `classifiers` 数组里夹着带引号的例句注释，不丢会
+    把这些注释当成数组元素读出来 —— 与 `_manifest_rules()` 跳过 `#` 行同源。
+    """
+    text = _raw_pyproject()
+    assert ("\n" + header) in text, "pyproject.toml 里没有 %s 段" % header
+    body = text.split("\n" + header, 1)[1]
+    body = re.split(r"^\[", body, maxsplit=1, flags=re.M)[0]
+    return "\n".join(ln for ln in body.splitlines() if not ln.strip().startswith("#"))
+
+
+def _toml_string_array(section: str, key: str) -> list:
+    """从原文段里读 `<key> = [ ... ]` 的字符串元素（多行数组也认）。"""
+    m = re.search(r"^\s*%s\s*=\s*\[(.*?)\n\]" % key, section, re.M | re.S)
+    assert m, "pyproject.toml 里没有 `%s = [...]` 数组（原文段：%r）" % (key, section)
+    return re.findall(r'"([^"]*)"', m.group(1))
+
+
+def test_dev_extra_names_the_real_distribution():
+    """`dev` extra 必须写 `jsonata-python>=0.7`，不能写 PyPI 上不存在的 `jsonata>=0.7`。
+
+    背景（实测，不是推测）：PyPI 上 `jsonata` 这个发行名只发到 0.2.5，且那是另一个
+    与本项目无关的极简求值器；真正提供 0.7+ 的发行名是 `jsonata-python`，其顶层
+    import 名仍然是 `jsonata`（所以测试里的 `import jsonata` 不用改）。此前 `dev`
+    写成 `jsonata>=0.7`，后果是 `pip install -e .[dev]` / `pip install .[dev]`
+    **一律 rc=1**：`ERROR: Could not find a version that satisfies the requirement
+    jsonata>=0.7; extra == "dev" (from versions: 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4,
+    0.2.5)`。而 CI 一直绕开 `[dev]` 直接 `pip install pytest jsonata-python`，所以
+    这个错从没被任何一条流水线触发过 —— 没人报错，不代表没问题。
+    """
+    if tomllib is None:  # pragma: no cover - 3.8 / 3.9 / 3.10
+        section = _section_text("[project.optional-dependencies]")
+        assert '"jsonata-python>=0.7"' in section, (
+            "dev extra 必须声明 \"jsonata-python>=0.7\"（真正的发行名，"
+            "import 名仍是 jsonata）；当前段内容：%r" % (section,)
+        )
+        assert not re.search(r'"jsonata\s*[><=!~]', section), (
+            "dev extra 里出现了裸 `jsonata>=...` 规格：PyPI 上该发行名只到 0.2.5，"
+            "`pip install .[dev]` 会 rc=1。当前段内容：%r" % (section,)
+        )
+        return
+
+    dev = _project()["optional-dependencies"]["dev"]
+    assert "jsonata-python>=0.7" in dev, (
+        "dev extra 必须声明 \"jsonata-python>=0.7\"：PyPI 上 `jsonata` 只到 0.2.5，"
+        "`jsonata>=0.7` 根本不存在，`pip install .[dev]` 会 rc=1；实际 dev=%r"
+        % (dev,)
+    )
+    wrong = [r for r in dev if re.match(r"jsonata\s*[><=!~]", r)]
+    assert not wrong, (
+        "dev extra 里的 %r 指向错误的发行名（`jsonata` 只发到 0.2.5，且是另一个包）："
+        "要写 `jsonata-python>=0.7`，它安装的顶层模块名仍然是 `jsonata`" % (wrong,)
+    )
+
+
+def test_license_uses_the_old_style_text_form():
+    """许可证三件套：老式 `license = { text = ... }` + Apache classifier + `license-files`。
+
+    为什么**不用** PEP 639 的 SPDX 字符串 `license = \"Apache-2.0\"`（那样会产出
+    `License-Expression:`）：字符串形态要求 setuptools>=77，而 setuptools>=76 自己的
+    `Requires-Python` 就是 `>=3.9`。本项目声明 `requires-python = ">=3.8"`，且
+    ci.yml 的 py3.8 腿真的在跑 `pip install -e .`（build isolation 会解析到
+    75.3.0，实测直接 `ValueError: invalid pyproject.toml config: 'project.license'`
+    + `ERROR Backend subprocess exited`）。为一个只在项目页展示的字段打红 3.8 的
+    源码安装路径不划算 —— 这个取舍是有意的，本用例把它钉住，防止有人「顺手
+    升级成 SPDX」，也防止有人把配套的 license classifier 当成冗余删掉。
+    """
+    # 1. 文件事实：`license-files` 指向的目标必须真实存在且确实是 Apache-2.0 全文。
+    path = os.path.join(_ROOT, "LICENSE")
+    assert os.path.isfile(path), (
+        "仓库根缺 LICENSE：`license = { text = ... }` 只在元数据里声明许可证，"
+        "sdist / wheel 里拿不到全文，`License-File:` 也不会出现在 METADATA"
+    )
+    with io.open(path, encoding="utf-8") as fh:
+        head = fh.read(200)
+    assert "Apache License" in head and "Version 2.0" in head, (
+        "LICENSE 不是 Apache-2.0 全文（开头 200 字节里找不到 "
+        "\"Apache License\" / \"Version 2.0\"）：与 `license` 声明不符"
+    )
+
+    # 2. 元数据事实。
+    if tomllib is None:  # pragma: no cover - 3.8 / 3.9 / 3.10
+        project_text = _section_text("[project]")
+        assert re.search(
+            r'^\s*license\s*=\s*\{\s*text\s*=\s*"Apache-2\.0"\s*\}',
+            project_text, re.M,
+        ), (
+            "`project.license` 必须是老式表 `{ text = \"Apache-2.0\" }`"
+            "（SPDX 字符串形态要 setuptools>=77，会把 3.8 的源码安装打红）；"
+            "当前 [project] 段：%r" % (project_text,)
+        )
+        assert "License :: OSI Approved :: Apache Software License" in project_text, (
+            "缺 `License :: OSI Approved :: Apache Software License` classifier："
+            "它是老式 `License:` 的配套写法（与 license 表达式冲突只在字符串形态下"
+            "才发生），少了它 PyPI 的许可证筛选不命中"
+        )
+        assert 'license-files = ["LICENSE"]' in _section_text("[tool.setuptools]"), (
+            "`[tool.setuptools] license-files` 必须显式列出 LICENSE："
+            "默认通配 `LICEN[CS]E*` 会随 setuptools 版本变化，不能当契约"
+        )
+        return
+
+    project = _project()
+    lic = project.get("license")
+    assert isinstance(lic, dict) and lic.get("text") == "Apache-2.0", (
+        "`project.license` 必须是老式表 `{ text = \"Apache-2.0\" }`，不能是 SPDX "
+        "字符串（字符串形态要 setuptools>=77，而 setuptools>=76 要求 Python>=3.9，"
+        "会让 ci.yml 的 py3.8 腿 `pip install -e .` 直接 ValueError）；实际是 %r"
+        % (lic,)
+    )
+    assert "License :: OSI Approved :: Apache Software License" in project["classifiers"], (
+        "缺 `License :: OSI Approved :: Apache Software License` classifier："
+        "老式 `License:` 的配套写法，少了它 PyPI 许可证筛选不命中"
+    )
+    license_files = _read_pyproject().get("license-files")
+    assert license_files == ["LICENSE"], (
+        "`[tool.setuptools] license-files` 必须显式是 [\"LICENSE\"]"
+        "（不依赖构建后端随版本变化的默认通配）；实际是 %r" % (license_files,)
+    )
+
+
+def test_classifiers_match_the_supported_python_range():
+    """classifiers 的 Python 区间必须与 `requires-python` 和 trove 列表都自洽。
+
+    三条具体约束（都是踩过/能踩的坑）：
+
+    1. 下界从 `requires-python` 推出来，必须**同时**列 `Python :: 3` 与 `3.8` …
+       `3.13`：只列子版本时 PyPI 的「Python 3」筛选不会命中；
+    2. **不列 3.14 / 3.15**：ci.yml 的矩阵确实在测它们，但 trove classifiers 里
+       还没有这两个值，写上去只会在上传时被校验丢弃 —— 版本覆盖归 CI，classifier
+       只承诺「已正式发布且声明支持」的版本；
+    3. **不写 `Typing :: Typed`**：仓库里没有 `py.typed`，写了等于承诺「装完就有
+       类型信息」，实际 mypy 会报 `import-untyped`。
+    """
+    # 上界：当前已正式发布、且本项目声明支持的最高版本是 3.13。
+    ceil_minor = 13
+
+    if tomllib is None:  # pragma: no cover - 3.8 / 3.9 / 3.10
+        section = _section_text("[project]")
+        m = re.search(r'^\s*requires-python\s*=\s*"([^"]*)"', section, re.M)
+        assert m, "[project] 缺 requires-python"
+        requires_python = m.group(1)
+        classifiers = _toml_string_array(section, "classifiers")
+    else:
+        project = _project()
+        requires_python = project["requires-python"]
+        classifiers = list(project["classifiers"])
+
+    m = re.match(r"^>=\s*(\d+)\.(\d+)$", requires_python)
+    assert m, (
+        "`requires-python` 必须是 `>=X.Y` 形式（本用例靠它推 classifiers 的下界）："
+        "实际是 %r" % (requires_python,)
+    )
+    floor_major, floor_minor = int(m.group(1)), int(m.group(2))
+    assert floor_major == 3, (
+        "`requires-python` 下界不是 Python 3（%r）：classifiers 与本用例都按 3.x 写"
+        % (requires_python,)
+    )
+
+    assert "Programming Language :: Python :: 3" in classifiers, (
+        "缺 `Programming Language :: Python :: 3`：PyPI 的「Python 3」筛选靠它，"
+        "只列 3.8–3.13 的子版本时该筛选完全不命中。当前：%r" % (classifiers,)
+    )
+    got = [
+        c.rsplit("::", 1)[1].strip()
+        for c in classifiers
+        if re.match(r"^Programming Language :: Python :: \d+\.\d+$", c)
+    ]
+    want = ["3.%d" % i for i in range(floor_minor, ceil_minor + 1)]
+    # 按次版本号排，不能用字典序："3.10" 的字典序小于 "3.8"。
+    got.sort(key=lambda s: int(s.split(".", 1)[1]))
+    assert got == want, (
+        "classifiers 列的 Python 版本（%r）必须恰好等于 `requires-python` 下界到 "
+        "3.%d 的区间 %r：漏列会让用户以为不支持，多列（尤其 3.14/3.15）会在上传时"
+        "被 trove 校验丢弃" % (got, ceil_minor, want)
+    )
+    assert len(classifiers) == len(set(classifiers)), (
+        "classifiers 有重复条目，trove 校验会丢弃重复项：%r"
+        % (sorted({c for c in classifiers if classifiers.count(c) > 1}),)
+    )
+    assert "Typing :: Typed" not in classifiers, (
+        "写了 `Typing :: Typed` 但仓库里没有 `py.typed`（见下一个断言）："
+        "这等于承诺「装完就有类型信息」，mypy 实际会报 import-untyped"
+    )
+    assert not os.path.isfile(os.path.join(_ROOT, "dcg", "py.typed")), (
+        "`dcg/py.typed` 突然出现了：那就该同步加 `Typing :: Typed` classifier "
+        "并删掉上面两条断言（两者必须一起变，否则元数据在骗人）"
+    )
+
+
+def test_core_metadata_is_declared():
+    """`readme` / `authors` / `keywords` / `name` / `version` 五项必须齐备。
+
+    `readme` 缺了 → wheel 的 METADATA 没有 `Description-Content-Type`，PyPI 项目页
+    只剩一行 description（本项目 README 有 8 万多字节，全白写）；`authors` /
+    `keywords` 缺了 → 项目页作者区、标签区空白。`name` / `version` 是既有契约，
+    这里只防「重构元数据时被顺手改名 / 改版本」（逐字一致性由
+    `tests/test_docs_consistency.py` 守 `dcg.__version__`）。
+    """
+    if tomllib is None:  # pragma: no cover - 3.8 / 3.9 / 3.10
+        section = _section_text("[project]")
+        assert re.search(r'^\s*name\s*=\s*"dcg"\s*$', section, re.M), (
+            "`project.name` 不是 \"dcg\"：[project] 段：%r" % (section,)
+        )
+        assert re.search(r'^\s*version\s*=\s*"\d+\.\d+\.\d+"', section, re.M), (
+            "`project.version` 缺失或不是 X.Y.Z：[project] 段：%r" % (section,)
+        )
+        assert re.search(r'^\s*readme\s*=\s*"README\.md"\s*$', section, re.M), (
+            "`project.readme` 必须指向 README.md：缺了 METADATA 就没有 "
+            "Description-Content-Type，PyPI 项目页没有长描述"
+        )
+        assert re.search(r"^\s*authors\s*=\s*\[\s*\{\s*name\s*=", section, re.M), (
+            "`project.authors` 缺了或写成了空数组"
+        )
+        assert re.search(r"^\s*keywords\s*=\s*\[", section, re.M), (
+            "`project.keywords` 缺了：PyPI 项目页的标签区会空白"
+        )
+        return
+
+    project = _project()
+    assert project.get("name") == "dcg", (
+        "`project.name` 被改成了 %r：包名是对外契约（import 名与发行名都得是 dcg）"
+        % (project.get("name"),)
+    )
+    assert re.match(r"^\d+\.\d+\.\d+$", project.get("version") or ""), (
+        "`project.version` 缺失或不是 X.Y.Z：实际 %r" % (project.get("version"),)
+    )
+    assert project.get("readme") == "README.md", (
+        "`project.readme` 必须是 \"README.md\"：缺了 wheel 的 METADATA 就没有 "
+        "Description-Content-Type，PyPI 项目页只剩一行 description；实际 %r"
+        % (project.get("readme"),)
+    )
+    assert os.path.isfile(os.path.join(_ROOT, "README.md")), (
+        "`project.readme` 指向的 README.md 不存在：构建期会直接失败"
+    )
+
+    authors = project.get("authors")
+    assert isinstance(authors, list) and authors, (
+        "`project.authors` 必须是非空数组（PyPI 项目页的作者区靠它）；实际 %r"
+        % (authors,)
+    )
+    assert all(a.get("name") for a in authors if isinstance(a, dict)), (
+        "`project.authors` 每项都要有 name（不写 email 可以，名字不能空）：%r"
+        % (authors,)
+    )
+
+    keywords = project.get("keywords")
+    assert isinstance(keywords, list) and keywords, (
+        "`project.keywords` 必须是非空数组（PyPI 项目页的标签区靠它）；实际 %r"
+        % (keywords,)
+    )
+    bad = [k for k in keywords if not re.match(r"^[a-z0-9][a-z0-9._-]*$", k)]
+    assert not bad, (
+        "keywords 必须是纯小写、无空格的标记 %r：PyPI 的标签区分词、含空格或大写"
+        "会让标签被切碎或去重" % (bad,)
+    )
+    assert len(keywords) == len(set(keywords)), (
+        "keywords 有重复项：%r" % (keywords,)
+    )
+    assert "jsonata" in keywords, (
+        "keywords 里没有 \"jsonata\"：这个包的核心就是把 JSONata 编译成 Python，"
+        "少了它按语义搜索基本搜不到。当前：%r" % (keywords,)
+    )
+
+
+def test_project_urls_are_declared():
+    """`[project.urls]` 的 Homepage / Repository / Issues / Changelog 四个键都要有。
+
+    这是 PyPI 项目页左侧那四个链接（METADATA 里的 `Project-URL:`）。缺 Homepage
+    或 Repository → 项目页没有回仓库的入口；缺 Changelog → 用户找不到变更记录
+    （本项目没有独立 CHANGELOG 文件，约定指向 GitHub Releases 页）。
+    """
+    want = {
+        "Homepage": "https://github.com/CL98K/DCG",
+        "Repository": "https://github.com/CL98K/DCG",
+        "Issues": "https://github.com/CL98K/DCG/issues",
+        "Changelog": "https://github.com/CL98K/DCG/releases",
+    }
+
+    if tomllib is None:  # pragma: no cover - 3.8 / 3.9 / 3.10
+        section = _section_text("[project.urls]")
+        urls = dict(re.findall(r'^(\w+)\s*=\s*"([^"]*)"', section, re.M))
+    else:
+        urls = dict(_project().get("urls") or {})
+    assert urls, "pyproject.toml 里没有 [project.urls] 段（或它是空的）"
+
+    missing = sorted(set(want) - set(urls))
+    assert not missing, (
+        "`[project.urls]` 缺 %r：PyPI 项目页左侧对应链接为空。当前有 %r"
+        % (missing, sorted(urls))
+    )
+    wrong = {k: urls[k] for k in want if urls[k] != want[k]}
+    assert not wrong, (
+        "`[project.urls]` 与约定的仓库地址不一致：%r（期望 %r）——"
+        "链接写错时 PyPI 页上点进去是 404，构建期不会有任何提示"
+        % (wrong, {k: want[k] for k in wrong})
+    )
+    insecure = {k: v for k, v in urls.items() if not v.startswith("https://")}
+    assert not insecure, (
+        "`[project.urls]` 里有非 https 的链接：%r（PyPI 侧栏会拒绝/降级显示）"
+        % (insecure,)
+    )

@@ -1,4 +1,11 @@
 [build-system]
+# 保持 `>=68`，**不要**抬到 77。PEP 639 的 `project.license` SPDX 字符串形态
+# 与 `project.license-files` 需要 setuptools 77，而 setuptools 76+ 自己的
+# `Requires-Python` 就是 `>=3.9` —— 抬上去等于让 `requires-python = ">=3.8"` 的
+# 项目在 3.8 上装不上构建后端（ci.yml 的 py3.8 腿真的在跑
+# `pip install -e .`，build isolation 会解析到 75.3.0 然后拒绝字符串 license）。
+# 代价是只能写老式 `license = { text = ... }`，产出 `License:` 而不是
+# `License-Expression:`；这个取舍是有意的：兼容性优先于项目页那一个字段。
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
@@ -6,14 +13,79 @@ build-backend = "setuptools.build_meta"
 name = "dcg"
 version = "2.3.0"
 description = "Compile a JSON config into a bespoke, dependency-free Python transform function"
+# 长描述用 README（中文，含 §0 快速开始、各节表格与代码块）。不写会得到
+# `Description-Content-Type` 缺失、PyPI / GitHub Release 页只有一个标题的轮子。
+readme = "README.md"
 requires-python = ">=3.8"
+# 老式 dict 形态（`License: Apache-2.0`），不用 PEP 639 的 SPDX 字符串
+# （`License-Expression: Apache-2.0`）。理由只有一条，但够硬：SPDX 字符串要
+# setuptools>=77，而 setuptools>=76 的 Requires-Python 是 >=3.9，本项目声明
+# `requires-python = ">=3.8"` 且 ci.yml 的 py3.8 腿真的在跑 `pip install -e .`。
+# 用字符串 = 3.8 上源码安装直接 ValueError: invalid pyproject.toml config:
+# 'project.license'。为了一个展示字段打红一条 CI 腿不划算。
+# 因此下面 classifiers 仍保留 `License :: OSI Approved :: Apache Software
+# License`：它是老式 `License:` 的配套写法，两者并不冲突（冲突只发生在
+# 「有 license 表达式 + 有 license classifier」时）。
+license = { text = "Apache-2.0" }
+# 只写名字，不编造邮箱 —— 联系方式留空比填一个查无此人的地址好。
+authors = [{ name = "CL98K" }]
+keywords = ["json", "jsonata", "codegen", "aot", "schema", "etl"]
+classifiers = [
+    # `4 - Beta`：2.x 已可日常使用、API 基本稳定，但仍在改语义细节，
+    # 且 abi3 扩展只在 CI 矩阵上验过；不写 `5 - Production/Stable`。
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    # 老式 `License:` 字段的配套写法。setuptools>=77 上这条会触发一条
+    # `SetuptoolsDeprecationWarning`（"License classifiers have been superseded
+    # by license expressions"）—— **有意接受**：它只是构建期告警，不进产物，
+    # 而仓库的 warnings-as-errors 只作用于 pytest 的 `SyntaxWarning`
+    # （见下方 `[tool.pytest.ini_options] filterwarnings`）。等 `requires-python`
+    # 抬到 3.9 以上、可以要求 setuptools>=77 时，再一次性迁到 SPDX 表达式。
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    # 逐条对齐 `requires-python = ">=3.8"` 与 ci.yml 的 3.8–3.15 矩阵里的
+    # 已正式发布版本。3.14 / 3.15 暂不列：PyPI 的 classifiers 列表还没有
+    # 这两个值，写了只会被 trove-classifiers 校验丢弃（CI 仍然测它们）。
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+    # 故意不写 `Typing :: Typed`：仓库里没有 `py.typed`，写了等于对使用者
+    # 承诺「装完就有类型信息」，实际会得到 mypy 的 `import-untyped`。
+]
 dependencies = []
+
+[project.urls]
+# 没有独立文档站与 changelog 文件，ChangeLog 指向 GitHub Releases 页
+# （每次发版都在那里写变更）。
+Homepage = "https://github.com/CL98K/DCG"
+Repository = "https://github.com/CL98K/DCG"
+Issues = "https://github.com/CL98K/DCG/issues"
+Changelog = "https://github.com/CL98K/DCG/releases"
 
 [project.optional-dependencies]
 cython = ["Cython>=3.0"]
 # pytest 8 起不支持 3.8，9 起不支持 3.8/3.9；CI 里按版本分别钉（见
 # .github/workflows/ci.yml），这里的下限对齐 3.8 上仍可安装的 7.x。
-dev = ["pytest>=7", "jsonata>=0.7"]
+#
+# `jsonata-python`，不是 `jsonata`：PyPI 上的 `jsonata` 只发到 0.2.5，且那是
+# 另一个与本项目无关的包（JSONata 的极简求值器），`jsonata>=0.7` 根本不存在；
+# 真正提供 0.7+ 的发行名是 `jsonata-python`，其 import 名仍然是 `jsonata`
+# （测试里 `import jsonata` 不用改）。此前写错名字的直接后果是
+# `pip install -e .[dev]` / `pip install .[dev]` 一律 rc=1；而 CI 一直绕开
+# `[dev]` 直接 `pip install pytest jsonata-python`，所以这个错从没被触发过。
+dev = ["pytest>=7", "jsonata-python>=0.7"]
+
+[tool.setuptools]
+# `LICENSE` 已由 setuptools 默认的 license-files 通配（`LICEN[CS]E*`）收进
+# sdist/wheel 并写出 `License-File:` 元数据，这里显式再列一遍是为了让
+# `tests/test_packaging.py` 能在原文里钉住「许可证文件确实被声明」，不依赖
+# 构建后端的默认值随版本变化。
+license-files = ["LICENSE"]
 
 [tool.setuptools.packages.find]
 # 用 `find` 而不是硬编码白名单：新增子包（未来的 `dcg/xxx`）会自动进 wheel。

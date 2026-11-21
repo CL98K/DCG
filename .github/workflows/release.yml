@@ -1,0 +1,810 @@
+name: release
+
+# ---------------------------------------------------------------- 为什么是这条路
+#
+# 发布**只走 GitHub Release**，不发 PyPI：`dcg` 这个名字在 PyPI 上已被他人占用
+# （0.1.3），本仓库的项目名在 PyPI 上根本不属于我们。所以「pip install dcg」
+# 装到的不是这个项目 —— 任何指向 PyPI 的发布步骤都是把产物交给别人的名字。
+#
+# 为什么不在 ci.yml 里加一个 job：ci.yml 的门禁范围是「每次 push / PR 都要跑」，
+# 而发布只在**打了 tag** 的那一刻发生一次；两者的触发面、失败后果（一个红一个发包）
+# 和耗时预算都不一样。发布还要 `contents: write`，把它留在 ci.yml 里等于给每一次
+# PR 都发一张写权限的通行证。
+#
+# 为什么不复用 ci.yml 的 `accel` artifact：那份 artifact 的 `retention-days` 是 14
+# （ci.yml 上传处），而 tag 可能是几天前打的；更根本的是 —— 发布必须重建一次，
+# 才能证明「此刻的源码在今天的 runner 上仍然构建得出来」。依赖别人上传的旧字节，
+# 验的是那一次 run，不是这次发布。
+#
+# 六个 job 的顺序即门禁链：
+#   gate → build-accel → verify-shipped → package → smoke → release
+# 任何一环红，后面全部不跑（`needs` 默认语义），Release 不会被创建。
+
+on:
+  # tag 触发。`v*` 覆盖 `v2.3.0` 这类 tag；`v2.0.0`…`v2.2.5` 是历史 tag。
+  push:
+    tags: ["v*"]
+  # 手动重跑：发布失败后修好流水线（或 runner 抖动）时不必重新打 tag ——
+  # 重打 tag 会改 tag 指向的 commit，等于把「发布的是哪个 commit」这件事抹掉。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要重跑的已有 tag（如 v2.3.0）"
+        required: true
+        type: string
+
+# 创建 Release 需要 `contents: write`；其余权限压到只读的最小面：
+# `actions: read` 只用于 gate 里读 ci.yml 的 run 结论（公开仓库本来也能匿名读，
+# 但显式声明让「这个 workflow 需要什么」可审计）。
+permissions:
+  contents: write
+  actions: read
+
+# 发布之间**不能互相取消**：cancel-in-progress 会把一个正在上传附件的 Release
+# 掐断，留下「tag 有了、附件不全」的半成品。同 ref 的并发发布串行排队。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# 与 ci.yml 同因同解（ci.yml 文件头有完整背景）：Windows runner 的默认 stdout 是
+# cp1252，本文件大量中文 `print` / annotation 会抛 `UnicodeEncodeError: 'charmap'`，
+# 进程 exit 1 —— 把只该打印日志的步骤变成红。workflow 级 env 覆盖所有 job 的
+# 所有 step 及其子进程，是唯一不会漏的写法。
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+  # 关掉 pip 的版本提示：它在 macOS arm64 的官方 installer 里会走 stderr，
+  # runner 会把它转成 failure 级 annotation（ci.yml 同一行的背景更长）。
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # ---------------------------------------------------------------- 1. gate
+  gate:
+    name: gate（tag → commit → ci 结论）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+      version: ${{ steps.ref.outputs.version }}
+      sha: ${{ steps.ref.outputs.sha }}
+      ci_summary: ${{ steps.ci.outputs.ci_summary }}
+    steps:
+      # `fetch-depth: 0` 是必需的：tag 触发时 runner 只 checkout 该 tag 的 commit，
+      # 但 workflow_dispatch 重跑时 checkout 的是默认分支，要 `git rev-parse`
+      # 到任意历史 tag 就必须把 tag 一起抓下来（shallow clone 默认不带 tag）。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: resolve tag, version, sha
+        id: ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          # push 触发时 `github.ref_name` 就是 tag 名；workflow_dispatch 时它是分支名
+          # （`main`），所以手动重跑必须显式给 inputs.tag —— 两者不能混用同一个源。
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${{ github.ref_name }}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error title=release tag missing::push 事件没有 ref_name，workflow_dispatch 又没给 tag"
+            exit 1
+          fi
+          # `^{commit}` 把 annotated tag 解引用到 commit；用 `refs/tags/` 前缀避免
+          # 同名分支（`v2.3.0` 也完全可以是分支名）把发布指向错误的 commit。
+          if ! SHA=$(git rev-parse --verify "refs/tags/${TAG}^{commit}" 2>/dev/null); then
+            echo "::error title=unknown tag::找不到 tag ${TAG}（已抓取全部 tag，仍不存在说明 tag 没推上来）"
+            git tag --list | tail -n 10
+            exit 1
+          fi
+          # 版本号从**该 tag 的 commit** 上取，不取当前工作区的：手动重跑时工作区是
+          # 默认分支 HEAD，版本号可能已经走在 tag 前面，那样打出来的 wheel 文件名
+          # 会与 tag 对不上。
+          VER=$(git show "${SHA}:pyproject.toml" | python -c "import sys,re; m=re.search(r'^version\s*=\s*\"([^\"]+)\"', sys.stdin.read(), re.M); sys.exit('pyproject.toml 里没有 [project] version 行') if not m else print(m.group(1))")
+          echo "tag=${TAG} sha=${SHA} version=${VER}"
+          if [ "${TAG}" != "v${VER}" ]; then
+            echo "::error title=tag/version mismatch::tag ${TAG} 与 pyproject.toml 的 version ${VER} 不一致；发布的产物名会是 dcg-${VER}-*，与 tag 对不上，先对齐再发布"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      # tag 只能打在「CI 全绿」的 commit 上。这里**不重跑** ci.yml：重跑等于自证，
+      # 而发布要的是「这个 commit 已经被完整矩阵验过」这一既有事实。
+      # 用 REST API 而不是 `gh run list`：API 的 `head_sha` 过滤是服务端做的，
+      # 不用把最近 100 个 run 拉回来自己在客户端筛。
+      - name: assert ci.yml succeeded on this commit
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+
+          sha = os.environ["SHA"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          api = ("https://api.github.com/repos/%s/actions/workflows/ci.yml/runs"
+                 "?head_sha=%s&per_page=100" % (repo, sha))
+          req = urllib.request.Request(api, headers={
+              "Accept": "application/vnd.github+json",
+              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "dcg-release-gate",
+          })
+          try:
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  payload = json.load(resp)
+          except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+              raise SystemExit("::error title=ci run query failed::查询 ci.yml 的 run 失败：%r" % (exc,))
+
+          runs = payload.get("workflow_runs") or []
+          print("commit %s 上共有 %d 条 ci.yml run" % (sha, len(runs)))
+          for run in runs:
+              print("  run %s event=%s status=%s conclusion=%s"
+                    % (run.get("id"), run.get("event"), run.get("status"), run.get("conclusion")))
+          ok = [r for r in runs if r.get("conclusion") == "success"]
+          if not ok:
+              raise SystemExit(
+                  "::error title=ci not green::commit %s 上没有 conclusion=success 的 ci.yml run；"
+                  "tag 只能打在 CI 全绿的 commit 上（%d 条 run 的结论：%s）"
+                  % (sha, len(runs), [r.get("conclusion") for r in runs]))
+
+          # 取最新那条成功 run 的 job 明细，写进 Release notes：发布页面应当能直接
+          # 看到「这个 commit 的 pytest / accept 是什么结论」，而不是让人点进另一个页面。
+          best = max(ok, key=lambda r: r.get("run_number") or 0)
+          lines = ["- ci.yml run #%s：conclusion=success" % best.get("run_number"),
+                   "  %s" % best.get("html_url")]
+          try:
+              jobs_req = urllib.request.Request(
+                  "https://api.github.com/repos/%s/actions/runs/%s/jobs?per_page=100"
+                  % (repo, best.get("id")),
+                  headers={"Accept": "application/vnd.github+json",
+                           "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                           "X-GitHub-Api-Version": "2022-11-28",
+                           "User-Agent": "dcg-release-gate"})
+              with urllib.request.urlopen(jobs_req, timeout=60) as resp:
+                  jobs = (json.load(resp).get("jobs") or [])
+              for job in jobs:
+                  lines.append("- %s: %s" % (job.get("name"), job.get("conclusion")))
+          except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+              # 明细取不到不该让发布变红：这条信息是 notes 的装饰，门禁结论已经由
+              # 上面的 success 断言给出。
+              print("::warning title=ci jobs query failed::取 ci job 明细失败（不影响门禁）：%r" % (exc,))
+              lines.append("- （未能取到 ci job 明细：%r）" % (exc,))
+
+          text = "\n".join(lines)
+          print(text)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("ci_summary<<__DCG_EOF__\n%s\n__DCG_EOF__\n" % text)
+          PY
+
+  # ---------------------------------------------------------------- 2. build-accel
+  # 与 ci.yml 的 `accel` job 同一套 OS 组合、同一条构建命令（`python build_accel.py`）。
+  # 不重写构建逻辑：产物名由 `build_accel.artifact_name()` 唯一决定，CI 与本地必须
+  # 是同一条命令才谈得上「发布的是 CI 验过的那种构建」。
+  #
+  # `macos-15-intel` 是 GitHub 目前在售的唯一 x86_64 标准标签（可用至 2027-08）；
+  # 已退役的标签不会报错，只会让 job 永远 queued —— 四个平台少一个都等于少一份二进制。
+  build-accel:
+    name: build-accel（${{ matrix.plat }}-${{ matrix.arch }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    needs: [gate]
+    strategy:
+      # 一个平台红不能遮住其它平台的结果：失败信息里平台名是关键定位信息。
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            plat: linux
+            arch: x64
+          - os: windows-latest
+            plat: windows
+            arch: x64
+          - os: macos-15-intel
+            plat: macos
+            arch: x64
+          - os: macos-latest
+            plat: macos
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 构建的必须是 gate 解出来的那个 commit，不是「当前分支 HEAD」：
+          # workflow_dispatch 重跑时工作区是默认分支，可能已经走在 tag 前面。
+          ref: ${{ needs.gate.outputs.sha }}
+
+      # 只用 3.13 构建：`abi3-py38` 的产物与构建用的解释器版本无关，
+      # 换版本不会改变覆盖范围，只会多花一次编译。
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          allow-prereleases: false
+
+      # 与 ci.yml 同一个 action、同一个理由（那里有完整注释）：`rustup` 的官方安装
+      # 脚本是 `curl | sh` 形态，在 windows-latest 的默认 shell 里没有等价写法。
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: build accel
+        run: python build_accel.py
+
+      # 断言「产物存在」且「导出集合恰好等于期望集合」。后者比的是**集合相等**
+      # 而不是包含关系：多出来的名字说明 Rust 侧与 Python 侧的预期已经漂移。
+      # 期望集合的唯一来源是 `evidence/accel_matrix.py` 的 `EXPECTED_EXPORTS`，
+      # 这里用 `ast.literal_eval` 只解析字面量、不 import（那个模块被 import 时会
+      # 做路径探测与参数解析）。
+      - name: assert artifact and exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l dcg/_accel
+          python -c "import sys, os, build_accel; n = build_accel.artifact_name(); p = os.path.join('dcg', '_accel', n); print('expected artifact:', p); sys.exit(0 if os.path.isfile(p) else '缺产物：' + p)"
+          python - <<'PY'
+          import ast
+          import io
+          import sys
+
+          SRC = "evidence/accel_matrix.py"
+          try:
+              tree = ast.parse(io.open(SRC, encoding="utf-8").read())
+          except (OSError, SyntaxError) as exc:
+              sys.exit("读不到导出面唯一来源 %s：%s" % (SRC, exc))
+          want = None
+          for node in tree.body:
+              if not isinstance(node, ast.Assign):
+                  continue
+              for target in node.targets:
+                  if getattr(target, "id", None) == "EXPECTED_EXPORTS":
+                      want = sorted(ast.literal_eval(node.value))
+          # 找不到常量要**报错退出**，不能退化成「跳过断言」：那样这条 step
+          # 会在无人察觉的情况下永远绿。
+          if not want:
+              sys.exit("%s 里没有可解析的 EXPECTED_EXPORTS 字面量" % SRC)
+
+          import dcg._accel._accel as m
+          got = sorted(n for n in dir(m) if not n.startswith("_"))
+          print("expected(%s): %s" % (SRC, want))
+          print("got: %s" % got)
+          if got != want:
+              missing = [n for n in want if n not in got]
+              extra = [n for n in got if n not in want]
+              sys.exit("导出集合漂移：缺 %r，多 %r。"
+                       "若这是有意的 Rust 侧变更，把 %s 的 EXPECTED_EXPORTS 与 "
+                       "dcg/runtime.py 的接线点一起改掉"
+                       % (missing, extra, SRC))
+          PY
+
+      # 平台/架构段只从**产物名本身**反推（与 ci.yml 同一套逻辑）：产物名是
+      # `artifact_name()` 与加载器共用的事实标准，反推能保证 artifact 名、
+      # 下载路径、wheel 里的文件名三者永远指同一个东西。
+      - name: resolve accel artifact coordinates
+        id: coords
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import sys
+          sys.path.insert(0, ".")
+          import build_accel
+          name = build_accel.artifact_name()
+          if name.startswith("_accel-macos-"):
+              plat, arch = "macos", name[len("_accel-macos-"):-len(".abi3.so")]
+          elif name == "_accel.pyd":
+              plat, arch = "windows", "x64"
+          else:
+              plat, arch = "linux", "x64"
+          print("artifact=release-accel-%s-%s" % (plat, arch))
+          print("file=dcg/_accel/" + name)
+          PY
+
+      # `if-no-files-found: error`：这一步存在的唯一目的就是交出产物，
+      # 找不到文件说明构建或命名漂移了，必须红。
+      # `retention-days: 7`：这些包只服务于本次发布（下游两个 job 在同一 run 里），
+      # 没有留 14 天的理由。
+      - name: upload accel binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.coords.outputs.artifact }}
+          path: ${{ steps.coords.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------- 3. verify-shipped
+  # ②B 的承诺是「入库件 = CI 亲手构建件」。ci.yml 的漂移检查只发 warning，且跑在
+  # PR/分支上；这里是**发布前的最后一道清点**：把四个平台刚构建出来的字节与仓库里
+  # 入库的同一文件做 sha256 全等比对，任何一处不等就不许发。
+  #
+  # 为什么这里可以要求「全等」而 ci.yml 只敢 warning：跨平台重建本就不可能字节相同
+  # （编译器版本不同），但这里的 fresh 与 shipped 是**同一个平台上、同一条命令**的
+  # 产物；不等只可能是「源码改了但产物没重新提交」或「构建环境漂了」，
+  # 两种都不该带着发布出去。
+  verify-shipped:
+    name: verify-shipped（fresh == shipped）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [gate, build-accel]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          allow-prereleases: false
+
+      # `merge-multiple: false`（默认）：每个 artifact 落进自己的子目录，
+      # 免得四个同名结构（`dcg/_accel/...`）互相覆盖 —— macOS 的两个产物同目录、
+      # Linux/Windows 的产物名又各不相同，合并后就分不清谁是谁。
+      - name: download four accel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-accel-*
+          path: _tmp/accel
+          merge-multiple: false
+
+      - name: compare fresh vs shipped sha256
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          import sys
+
+          sys.path.insert(0, ".")
+          import build_accel
+
+          # 四平台的目标名字由 `build_accel.artifact_name()` 统一给出 —— 不在
+          # 这里手抄四个文件名（手抄过就会漂：macOS 带架构后缀、Linux 不带）。
+          targets = [
+              ("linux", "x64", build_accel.artifact_name("linux2", "x86_64")),
+              ("windows", "x64", build_accel.artifact_name("win32", None)),
+              ("macos", "x64", build_accel.artifact_name("darwin", "x86_64")),
+              ("macos", "arm64", build_accel.artifact_name("darwin", "arm64")),
+          ]
+
+          def sha256(path):
+              with open(path, "rb") as fh:
+                  return hashlib.sha256(fh.read()).hexdigest()
+
+          def locate(artifact_dir, name):
+              # `upload-artifact@v4` 的归档根是「被上传路径的最小公共父目录」：只传
+              # 一个 `dcg/_accel/x.so` 时，产物里可能只剩裸文件名 `x.so`，也可能保留
+              # `dcg/_accel/` 层级。这里**不写死层级** —— 先试规范路径，找不到就按
+              # 文件名递归找，并把实际相对路径打进日志。写死层级会让这一步在归档根
+              # 变化时假红，而这一步的全部意义是「比字节」。
+              canonical = os.path.join(artifact_dir, "dcg", "_accel", name)
+              if os.path.isfile(canonical):
+                  return canonical
+              for root, _dirs, files in os.walk(artifact_dir):
+                  if name in files:
+                      return os.path.join(root, name)
+              return None
+
+          bad = []
+          seen = 0
+          for plat, arch, name in targets:
+              artifact_dir = os.path.join("_tmp", "accel",
+                                          "release-accel-%s-%s" % (plat, arch))
+              fresh_path = locate(artifact_dir, name)
+              shipped_path = os.path.join("dcg", "_accel", name)
+              if fresh_path is None:
+                  bad.append("%s: artifact release-accel-%s-%s 里没有这个文件"
+                             % (name, plat, arch))
+                  continue
+              if not os.path.isfile(shipped_path):
+                  bad.append("%s: 仓库里没有入库文件 %s" % (name, shipped_path))
+                  continue
+              fresh = sha256(fresh_path)
+              shipped = sha256(shipped_path)
+              seen += 1
+              print("%s fresh=%s shipped=%s  (artifact 内路径 %s)"
+                    % (name, fresh[:16], shipped[:16],
+                       os.path.relpath(fresh_path, artifact_dir)))
+              if fresh != shipped:
+                  bad.append("%s: 新构建件与入库件字节不同（fresh=%s shipped=%s）"
+                             % (name, fresh, shipped))
+
+          if seen != 4:
+              bad.append("只比对了 %d/4 个平台，缺的那几个没有参与发布前的清点" % seen)
+          if bad:
+              for line in bad:
+                  print("::error title=accel binary mismatch::%s" % line)
+              sys.exit(1)
+          print("四个平台的构建件与入库件 sha256 全等：入库件就是 CI 亲手构建的那一份")
+          PY
+
+  # ---------------------------------------------------------------- 4. package
+  # wheel + sdist + src.zip + 三份 .sha256。`dist/` 被 `.gitignore` 忽略、不入库，
+  # 所以这里的产物只经由 artifact 交给下游 job 与 Release。
+  package:
+    name: package（wheel / sdist / src.zip / sha256）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [gate, build-accel, verify-shipped]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 打包必须基于 gate 解出的 commit：wheel 里的 `__version__`、
+          # `pyproject.toml` 的 version、tag 三者要么同源，要么就是发错版本。
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          allow-prereleases: false
+
+      - name: install build tools
+        run: python -m pip install --upgrade build twine
+
+      # 这里用**隔离构建**（`python -m build` 默认建临时 venv）：runner 有网，隔离
+      # 构建保证「打包用的 setuptools 版本」由 `pyproject.toml` 的 `requires` 决定，
+      # 而不是 runner 镜像里恰好预装的那个。本机验证过的 `--no-isolation` 是离线
+      # 环境的绕行（离线拉不到 setuptools），不是等价选择：不隔离会用到本机随便
+      # 哪个 setuptools，产物元数据就不可复现。
+      - name: build wheel and sdist
+        run: python -X utf8 -m build
+
+      # src.zip 的生成规则是**照现状反推**出来的（`_tmp/make_src_zip.py`，用旧 sdist
+      # 重压能逐字节复现旧 sha256）：取 sdist tar.gz 的**文件 member**（`getmembers()`
+      # 同序、跳过目录、保留 `dcg-<ver>/` 前缀），zipfile deflate 默认级，每项
+      # `ZipInfo(name, date_time=(1980,1,1,0,0,0))`、`compress_type=ZIP_DEFLATED`、
+      # `external_attr=0o666<<16`、`create_system=0`。
+      # 固定时间戳与属性是**可复现**的前提：默认会把 mtime 写进 zip，同一份源码
+      # 每次打包都得到不同字节，`.sha256` 也就失去意义。
+      - name: make DCG-<ver>-src.zip from the sdist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import os
+          import sys
+          import tarfile
+          import zipfile
+
+          ver = "${{ needs.gate.outputs.version }}"
+          tar_path = "dist/dcg-%s.tar.gz" % ver
+          out_path = "dist/DCG-%s-src.zip" % ver
+          if not os.path.isfile(tar_path):
+              sys.exit("::error title=sdist missing::找不到 %s（python -m build 没有产出 sdist？）"
+                       % tar_path)
+
+          with tarfile.open(tar_path, "r:gz") as t:
+              files = [(m.name, t.extractfile(m).read())
+                       for m in t.getmembers() if m.isfile()]
+          with open(out_path, "wb") as fh:
+              with zipfile.ZipFile(fh, "w") as z:
+                  for name, data in files:
+                      zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                      zi.compress_type = zipfile.ZIP_DEFLATED
+                      zi.external_attr = 0o666 << 16
+                      zi.create_system = 0
+                      z.writestr(zi, data)
+          with open(out_path, "rb") as fh:
+              data = fh.read()
+          print("%s members=%d size=%d sha256=%s"
+                % (out_path, len(files), len(data), hashlib.sha256(data).hexdigest()))
+          print("（本机旁证：同一规则重压 2.3.0 sdist 得到 28f0db5b…，与 dist/ 里已入库的那份一致）")
+          PY
+
+      # `twine check` 只对**发行物**有意义，所以这里显式列 `*.whl *.tar.gz`：
+      # `dist/*` 会把上面刚做的 `*.zip` 与稍后生成的 `*.sha256` 一起喂给 twine，
+      # 它认不出这两种格式会直接 exit 1（"Unknown distribution format"），
+      # 把一个本该验元数据的步骤变成对附件的格式检查。
+      - name: twine check
+        run: python -m twine check dist/*.whl dist/*.tar.gz
+
+      # 三份 .sha256，格式与仓库现状逐字节一致：`<64位hex>  <相对文件名>\n`。
+      # 用 basename 而不是全路径：用户下载下来 `sha256sum -c` 时文件就在同一目录。
+      - name: write sha256 sidecars
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import glob
+          import hashlib
+          import os
+
+          paths = sorted(glob.glob("dist/*.whl") + glob.glob("dist/*.tar.gz")
+                         + glob.glob("dist/DCG-*-src.zip"))
+          if len(paths) != 3:
+              raise SystemExit("::error title=dist layout unexpected::期望 dist/ 里恰好 3 个附件，实际 %r"
+                               % (paths,))
+          for path in paths:
+              with open(path, "rb") as fh:
+                  digest = hashlib.sha256(fh.read()).hexdigest()
+              base = os.path.basename(path)
+              with open(path + ".sha256", "w", encoding="utf-8", newline="\n") as fh:
+                  fh.write("%s  %s\n" % (digest, base))
+              print("%s  %s" % (digest, base))
+          PY
+
+      - name: upload release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------- 5. smoke
+  # 装**打出来的 wheel** 再跑，不跑仓库源码：`pip install` 之后 `import dcg` 若落在
+  # 工作区里（cwd 是仓库根时完全会这样），验的就不是产物而是源码目录 —— 一个
+  # 「wheel 少了文件」的 bug 会被这条假绿完全遮住。所以下面先 `cd` 到空目录，
+  # 再断言 `dcg.__file__` 不在 `GITHUB_WORKSPACE` 下。
+  smoke:
+    name: smoke（${{ matrix.os }} 上装 wheel）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    needs: [gate, package]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          allow-prereleases: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: _tmp/wheel
+
+      - name: install the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l _tmp/wheel
+          # 显式装 wheel：glob 在 bash 里已经展开成确定路径，pip 不会去挑 sdist。
+          python -m pip install --upgrade _tmp/wheel/*.whl
+
+      - name: import, version and quickstart AOT
+        shell: bash
+        env:
+          VER: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p _tmp/smoke
+          # 从空目录跑，是为了断开「cwd 上的同名包目录」这条短路（见本 job 头部注释）。
+          cd _tmp/smoke
+          python - "$VER" <<'PY'
+          import os
+          import sys
+
+          ver = sys.argv[1]
+          import dcg
+
+          where = os.path.realpath(dcg.__file__)
+          root = os.path.realpath(os.environ["GITHUB_WORKSPACE"])
+          print("imported from:", where)
+          print("__version__:", dcg.__version__, "(期望", ver + ")")
+          if where == root or where.startswith(root + os.sep):
+              sys.exit("::error title=wrong import path::import dcg 落在工作区 %s 里，验的不是 wheel" % root)
+          if dcg.__version__ != ver:
+              sys.exit("::error title=version mismatch::wheel 里 __version__=%r，pyproject/tag 期望 %r"
+                       % (dcg.__version__, ver))
+
+          # README §0 的最小 AOT 形态：schema → generate → exec → run。
+          schema = {
+              "name": "order",
+              "output": {"shape": "list"},
+              "out": {"type": "object", "fields": {
+                  "sku":    {"type": "str",     "value": "$.0"},
+                  "qty":    {"type": "int64",   "value": "$.1"},
+                  "price":  {"type": "float64", "value": "$.2"},
+                  "amount": {"type": "float64", "expr": "qty * price"},
+              }},
+          }
+          code = dcg.generate(schema)
+          ns = {}
+          exec(compile(code, "<gen>", "exec"), ns)
+          got = ns["run"]([["A-1", 2, 3.5], ["B-2", 1, 10.0]])
+          want = [["A-1", 2, 3.5, 7.0], ["B-2", 1, 10.0, 10.0]]
+          print("run ->", got)
+          if got != want:
+              sys.exit("::error title=quickstart mismatch::生成产物输出 %r != 期望 %r" % (got, want))
+          print("quickstart AOT OK")
+          PY
+
+      # 加速后端只**打印**，然后按平台条件断言：
+      # wheel 是 `py3-none-any` 且内含四份二进制（有意设计，见 README §7.3），
+      # 本机平台若有对应产物就必须 loaded=True；Linux/Windows 的 ARM、以及任何
+      # 认不出的架构**本来就没有二进制**，静默走纯 Python 是设计而非故障，
+      # 所以那里只 warning 不失败（否则发布流水线会在一个「合法降级」上红）。
+      - name: accel backend status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd _tmp/smoke
+          python - <<'PY'
+          import platform
+          import sys
+
+          from dcg._accel import status
+
+          st = status()
+          print("accel status:", st)
+          print("platform:", sys.platform, platform.machine())
+          machine = platform.machine().lower()
+          has_binary = (
+              (sys.platform.startswith("linux") and machine in ("x86_64", "amd64"))
+              or (sys.platform == "win32" and machine in ("amd64", "x86_64"))
+              or (sys.platform == "darwin" and machine in ("arm64", "x86_64"))
+          )
+          if not has_binary:
+              print("::warning title=accel binary absent by design::本平台没有预编译加速后端，"
+                    "按设计静默走纯 Python（README §6 / §7.3）")
+          elif not st.get("loaded"):
+              sys.exit("::error title=accel not loaded::本平台应当有加速后端却未加载："
+                       "error=%r candidates=%r" % (st.get("error"), st.get("candidates")))
+          elif st.get("missing"):
+              sys.exit("::error title=accel exports missing::已加载但缺符号 %r" % (st["missing"],))
+          PY
+
+  # ---------------------------------------------------------------- 6. release
+  # 用 `gh release create`（runner 预装 gh CLI）而不是第三方 action：
+  # 仓库目前唯一的第三方 action 是 `dtolnay/rust-toolchain@stable`（跨平台装 rustup
+  # 没有官方等价物，理由见 ci.yml）；发 Release 有官方 CLI，没有理由再引一个
+  # 能读 `GH_TOKEN` 的第三方 action 进来。
+  release:
+    name: release（创建 GitHub Release）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [gate, package, smoke]
+    steps:
+      # gh 需要仓库上下文（remote 或 `GH_REPO`）；checkout 顺带把 tag 抓全，
+      # `--verify-tag` 才能在本地/远端都核对该 tag 存在。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: generate release notes
+        shell: bash
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          VER: ${{ needs.gate.outputs.version }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          CI_SUMMARY: ${{ needs.gate.outputs.ci_summary }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          python - <<'PY'
+          import glob
+          import hashlib
+          import os
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VER"]
+          sha = os.environ["SHA"]
+          summary = os.environ.get("CI_SUMMARY", "").strip() or "（未取到 ci job 明细）"
+
+          assets = sorted(glob.glob("dist/*.whl") + glob.glob("dist/*.tar.gz")
+                          + glob.glob("dist/DCG-*-src.zip") + glob.glob("dist/*.sha256"))
+          if len(assets) != 6:
+              raise SystemExit("::error title=assets unexpected::期望 6 个附件（3 件 + 3 份 sha256），"
+                               "实际 %r" % (assets,))
+          # 表格只列 3 个**发行物**。把 `.sha256` 文件本身也哈希一遍列进表里是
+          # 无意义的信息（它哈希的是「一份哈希」，不是产物），读者要的是产物本身。
+          primary = [p for p in assets if not p.endswith(".sha256")]
+          if len(primary) != 3:
+              raise SystemExit("::error title=assets unexpected::期望 3 个发行物，实际 %r" % (primary,))
+          rows = []
+          for path in primary:
+              base = os.path.basename(path)
+              with open(path, "rb") as fh:
+                  data = fh.read()
+              rows.append("| `%s` | %d B | `%s` |"
+                          % (base, len(data), hashlib.sha256(data).hexdigest()))
+
+          # notes 用**逐行列表**拼，不用三引号大段文本：那段文本里有大量从第 0 列
+          # 开始的中文行，嵌进 YAML 的 `run: |` 块标量里会被当成缩进错位，直接
+          # 让整个 workflow 解析失败（YAML 只认块标量的公共缩进）。
+          lines = [
+              "# DCG %s" % ver,
+              "",
+              "发布**只走 GitHub Release**，不发 PyPI：`dcg` 这个名字在 PyPI 上已被他人",
+              "占用（0.1.3），本项目在 PyPI 上没有名字可用。",
+              "",
+              "## 这一版是什么",
+              "",
+              "- tag：`%s` → commit `%s`" % (tag, sha),
+              "- 版本号（`pyproject.toml` / `dcg.__version__`）：`%s`" % ver,
+              "",
+              "## 门禁",
+              "",
+              "发布前这条 commit 的 CI 结论（`ci.yml`，完整矩阵）：",
+              "",
+              summary,
+              "",
+              "本流水线自身另外跑过：四平台重建（`build-accel`）、新构建件与入库件的",
+              "sha256 全等（`verify-shipped`）、`twine check`（`package`）、三平台装",
+              "wheel 冒烟（`smoke`）。任何一环红，这一步根本不会被执行。",
+              "",
+              "## 附件",
+              "",
+              "| 文件 | 大小 | sha256 |",
+              "| --- | ---: | --- |",
+          ]
+          lines += rows
+          lines += [
+              "",
+              "校验：`sha256sum -c <文件名>.sha256`（macOS 用 `shasum -a 256 -c`）。",
+              "`twine check` 只覆盖 `*.whl` 与 `*.tar.gz`；`DCG-%s-src.zip` 是同一份 sdist" % ver,
+              "内容的 zip 形态（规则见 workflow 注释），不是第二个发行物。",
+              "",
+              "## 平台边界（诚实清单）",
+              "",
+              "| 平台 | 加速后端 | 说明 |",
+              "| --- | --- | --- |",
+              "| Linux x86_64 | `dcg/_accel/_accel.abi3.so` | 有 |",
+              "| Windows x86_64 | `dcg/_accel/_accel.pyd` | 有 |",
+              "| macOS arm64 | `dcg/_accel/_accel-macos-arm64.abi3.so` | 有 |",
+              "| macOS x86_64 | `dcg/_accel/_accel-macos-x64.abi3.so` | 有 |",
+              "| Linux ARM | 无 | 静默走纯 Python，语义与字节级输出一致 |",
+              "| Windows ARM | 无 | 同上 |",
+              "",
+              "`_accel` 是**纯可选**后端：`import dcg` 与任何生成产物都不依赖它，缺失、",
+              "平台不符或 `abi3` 版本不匹配时全部自动退回纯 Python。`abi3-py38` 让同一个",
+              "二进制覆盖 CPython 3.8–3.15。",
+              "",
+              "wheel 是 `py3-none-any`（`Root-Is-Purelib: true`）却内含 4 份二进制 ——",
+              "**这是有意设计，不是打包失误**：`pip` 不按平台过滤，二进制只是普通数据",
+              "文件，由 `dcg/_accel/__init__.py` 按 `sys.platform` + 架构自己挑一个加载，",
+              "代价是每次安装多带约 900 KB 冗余（详见 README §7.3）。",
+              "",
+          ]
+          notes = "\n".join(lines)
+          # notes 落 `_tmp/` 而不是仓库根：根目录下任何 `_tmp*` 名字都会撞上
+          # `tests/test_repo_hygiene.py` 的「根目录残留」检查（该检查只放行 `_tmp`
+          # 目录本身）。CI 上这一步跑在一次性 runner 里，撞不上；但本地复跑同一条
+          # 命令时就会红，没有理由留这个陷阱。
+          os.makedirs("_tmp", exist_ok=True)
+          with open(os.path.join("_tmp", "release_notes.md"), "w",
+                    encoding="utf-8", newline="\n") as fh:
+              fh.write(notes)
+          print(notes)
+          PY
+
+      # 重跑语义：`gh release create` 在 Release 已存在时会失败（"already exists"）。
+      # workflow_dispatch 的存在意义就是「修好后重跑」，所以已存在时改走
+      # `gh release upload --clobber`（覆盖同名附件、保留 Release 本身与已有评论），
+      # 而不是删了重建 —— 删 Release 会连带丢掉已发出的下载链接与讨论。
+      - name: create or update the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          VER: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 只传这 6 个文件：`dist/` 里若还有别的东西（build 的中间产物、残留的
+          # 旧版本），一个 `dist/*` 就会把它们一起挂到 Release 上。
+          ASSETS=(dist/*.whl dist/*.tar.gz dist/DCG-*-src.zip dist/*.sha256)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG 已存在：改用 upload --clobber 覆盖全部附件（重跑语义）"
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" \
+              --verify-tag \
+              --title "DCG $VER" \
+              --notes-file _tmp/release_notes.md \
+              "${ASSETS[@]}"
+          fi
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[].name)'

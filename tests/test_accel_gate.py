@@ -1145,19 +1145,151 @@ class TestDarwinBranchOnAnyHost(unittest.TestCase):
 
 
 class TestCIDriftCheck(unittest.TestCase):
-    """Q-13：CI 要能提示「源码改了、入库二进制没重建」。"""
+    """Q-13：CI 必须拦住「源码改了、入库二进制没重建」。"""
 
     ROOT = Path(__file__).resolve().parents[1]
 
+    MISSING = "title=accel artifact missing::"
+    UNTRACKED = "title=accel artifact untracked::"
+    DRIFT = "title=accel binary drift::"
+
+    # ---- 取真正要断言的窗口 ------------------------------------------------
+    #
+    # 以前这里用 `body[body.index("accel binary drift"):].split("PY")[0]` 切窗口：
+    # `split("PY")[0]` 会在**任意**一次出现 "PY" 的地方截断（`PYTHONIOENCODING`、
+    # 注释里的单词都算），窗口边界随手一改就漂，断言可能悄悄只覆盖半行。改成
+    # 按 heredoc 与分支锚点切：只认独立一行的 `python - <<'PY'` / `PY`，三个分支
+    # 各用自己的 annotation 标题锚定，窗口互相不重叠。
+
+    def _ci(self):
+        return (self.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    def _script(self, body):
+        """切出漂移检查那一步的 Python 源码（heredoc 内部，不含首尾定界行）。
+
+        ci.yml 里有多个 `python - <<'PY'` 步骤（导出集合检查等），所以不能取第一个
+        或最后一个，必须取**内容里含 `accel binary drift`** 的那一个。
+        """
+        lines = body.splitlines()
+        starts = [i for i, ln in enumerate(lines) if ln.strip() == "python - <<'PY'"]
+        self.assertTrue(starts, "ci.yml 里找不到 `python - <<'PY'` 的检查脚本")
+        found = []
+        for start in starts:
+            end = next((i for i in range(start + 1, len(lines))
+                        if lines[i].strip() == "PY"), None)
+            self.assertIsNotNone(end, "ci.yml 的检查脚本没有闭合的 PY heredoc 定界行")
+            found.append("\n".join(lines[start + 1:end]))
+        drift = [s for s in found if "accel binary drift" in s]
+        self.assertEqual(1, len(drift),
+                         "含 `accel binary drift` 的 heredoc 应当恰好一个，实际 %d 个；"
+                         "没有则漂移检查被删，多个则断言窗口不唯一" % len(drift))
+        return drift[0]
+
+    def _branch(self, script, anchor, stop, label):
+        """按 annotation 标题切出单个分支（整行起，含该行，到下一分支前一行）。
+
+        锚点是整行匹配：`print("::warning title=...` 与 `print("::error title=...`
+        都落在同一行，所以窗口里同时包含 annotation 级别与标题，`assertIn("::warning")`
+        与 `assertNotIn("::error")` 才有意义。锚点必须唯一，否则切窗不可靠。
+        """
+        lines = script.splitlines()
+        hits = [i for i, ln in enumerate(lines) if anchor in ln]
+        self.assertEqual(1, len(hits),
+                         "%s 的 annotation 标题应当只出现一次，实际出现 %d 次；"
+                         "出现 0 次说明该分支被删或级别被改，出现多次说明分支被复制，"
+                         "断言窗口不再唯一" % (label, len(hits)))
+        start = hits[0]
+        if stop is None:
+            end = len(lines)
+        else:
+            ends = [i for i, ln in enumerate(lines) if stop in ln]
+            self.assertEqual(1, len(ends),
+                             "%s 之后应以 %r 开下一分支，实际出现 %d 次"
+                             % (label, stop, len(ends)))
+            end = ends[0]
+        return "\n".join(lines[start:end])
+
+    # ---- 三档语义，逐档钉住 ------------------------------------------------
+
     def test_ci_compares_fresh_build_hash_with_the_shipped_file(self):
-        body = (self.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("hashlib.sha256", body, "CI 没有对产物做任何哈希校验")
-        self.assertIn("accel binary drift", body, "没有漂移提示")
-        drift = body[body.index("accel binary drift"):]
-        self.assertIn("::warning", body,
-                      "漂移必须用 warning 级 annotation，而不是静默或直接失败")
-        self.assertNotIn("sys.exit(1)", drift.split("PY")[0],
-                         "跨平台二进制不可能字节相同，漂移不能硬失败")
+        """基座：必须真的对「fresh 构建」和「入库件」两边都做 sha256。"""
+        script = self._script(self._ci())
+        self.assertIn("hashlib.sha256", script, "CI 没有对产物做任何哈希校验")
+        self.assertIn('"HEAD:" + rel', script,
+                      "没有拿 `git show HEAD:` 取入库件，就无从比较 fresh 与入库版本")
+        self.assertIn('print("%s fresh=%s shipped=%s"', script,
+                      "审计行 fresh/shipped 摘要被删了，漂移日志将无法自证比的是哪两个字节")
+
+    def test_missing_artifact_is_a_hard_failure(self):
+        """缺文件 = `build accel` 没产出，必须 ERROR + exit 1，不能只黄一下。"""
+        script = self._script(self._ci())
+        window = self._branch(script, self.MISSING, self.UNTRACKED, "missing")
+        self.assertIn("::error", window,
+                      "构建后产物不存在却只发 warning：构建已经失败，这里黄一下等于"
+                      "让 job 绿着进入上传步骤，上传到的是不存在的文件")
+        self.assertIn("sys.exit(1)", window,
+                      "missing 分支没有 exit 1，缺产物时 job 仍会继续并成功")
+        self.assertNotIn("sys.exit(0)", window,
+                         "missing 分支残留 exit 0，等于把缺产物当成功")
+
+    def test_untracked_artifact_stays_a_warning(self):
+        """尚未入库 = 首次引入该平台产物，保持 WARNING + exit 0。
+
+        这条**故意是 warning**：新平台产物第一次提交之前 `git show HEAD:` 必然
+        失败，此时没有任何「入库版本」可比，升级成 error 会让所有首次添加产物的
+        分支全红。一旦入库，后续字节差异才落进 drift 分支。
+        """
+        script = self._script(self._ci())
+        window = self._branch(script, self.UNTRACKED, self.DRIFT, "untracked")
+        self.assertIn("::warning", window,
+                      "untracked 被升级成了 error：首次入库前的分支会被无谓弄红，"
+                      "此时根本没有「入库版本」可比，失败原因不成立")
+        self.assertIn("sys.exit(0)", window,
+                      "untracked 分支不再 exit 0，等于把「尚未入库」当失败")
+        self.assertNotIn("sys.exit(1)", window,
+                         "untracked 分支出现 exit 1，把「还没入库」判成了漂移")
+        self.assertNotIn("::error", window,
+                         "untracked 分支出现 ::error，annotation 级别与 exit code 不一致")
+
+    def test_drift_is_a_hard_failure(self):
+        """同平台 fresh 与入库件字节不同 = 产物没回填，必须 ERROR + exit 1。
+
+        旧断言是：
+            self.assertNotIn("sys.exit(1)", drift.split("PY")[0],
+                             "跨平台二进制不可能字节相同，漂移不能硬失败")
+        它错在两处，现在**有意**换成反方向的断言：
+
+        1. 比较对象错了。这一步在每台 runner 上只把**本平台**的 fresh 产物与
+           `git show HEAD:` 里的**同一个**文件比，从不跨平台比。同平台、同源码、
+           `build_accel.py` 固定的编译/链接参数下，重编译应当字节相同；不同则
+           只能是「源码改了、入库产物没重建」或「产物与源码不同步」。
+        2. 语义要求变了（用户定案 ②B）：4 个预编译二进制继续入库，所以必须靠 CI
+           逼每次改 Rust 都回填产物。只发 warning 的检查在绿着的 CI 里没人看，
+           等于没有检查。
+        """
+        script = self._script(self._ci())
+        drift = self._branch(script, self.DRIFT, None, "drift")
+        self.assertIn("::error", drift,
+                      "漂移仍只发 ::warning：绿着的 job 里 warning 等于没有检查，"
+                      "源码改了而产物没回填会一路混到发版")
+        self.assertIn("sys.exit(1)", drift,
+                      "漂移分支没有 exit 1，硬失败形同虚设")
+        self.assertNotIn("::warning", drift,
+                         "漂移分支残留 ::warning，annotation 级别与 exit code 不一致")
+        self.assertIn("dcg/_accel/src/*.rs", drift,
+                      "漂移文案没点出触发源（Rust 源码），看日志的人不知道该改什么")
+        self.assertIn("重新构建", drift,
+                      "漂移文案没有「重新构建」这个可照抄的修复动作")
+        self.assertIn("提交", drift,
+                      "漂移文案没要求把重建后的产物一起提交，照做仍然会红")
+
+    def test_step_name_says_fail_not_warn(self):
+        """步骤名与语义必须一致：`warn when...` 改成 `fail when...`。"""
+        body = self._ci()
+        self.assertIn("fail when the shipped binary drifts from a fresh build", body,
+                      "步骤名没改成 fail when...，Actions 界面上仍显示只警告")
+        self.assertNotIn("warn when the shipped binary drifts from a fresh build", body,
+                         "旧的 `warn when...` 步骤名残留，与硬失败语义矛盾")
 
 
 if __name__ == "__main__":
