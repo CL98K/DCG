@@ -14,7 +14,8 @@
 ``evidence/cython_protocol.json``。
 
 依赖：Cython（`pip install cython`）+ 一个 C 编译器（Windows 上 MSVC `cl`
-或 MinGW `gcc` 均可）。缺任一项时脚本不失败，输出 status=skipped 并说明。
+或 MinGW `gcc` 均可）。缺 C 编译器时脚本不失败，写 status=skipped 并说明；
+缺 Cython 包时报错退出（`RuntimeError("cythonize 失败 …")`，不写 skipped）。
 
 用法::
 

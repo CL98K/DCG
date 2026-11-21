@@ -967,8 +967,8 @@ GATES = [
 ]
 
 
-#: 唯一的可接受跳过：本机没有 C 编译器。缺编译器时这条门禁 SKIP 不阻塞验收，
-#: 因为 DCG 的默认产物是纯 Python；有编译器时它会真编译并比对输出。
+#: 唯一的可接受跳过：本机没有 C 编译器，或装了 C 编译器但没装 Cython 包（CI 属后者）。
+#: 两种情形都不阻塞验收（默认产物是纯 Python）；C 编译器与 Cython 包都在时才真编译比对。
 ACCEPTABLE_SKIPS = {CYTHON_BENCH_GATE}
 
 

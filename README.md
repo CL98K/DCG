@@ -12,7 +12,7 @@
 - 冻结契约：[DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>)（schema 规格、表达式语义、公开 API、能力边界、错误信息格式）
 - 设计与取舍：[DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>)（整体设计方案、架构、关键决策与能力边界）
 - JSONata 语法：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 64 个函数 + 263 条可执行语料）
-- 验收与证据：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在无 C 编译器时 SKIP，不阻塞）
+- 验收与证据：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在没有 C 编译器、或装了 C 编译器但没装 Cython 包时 SKIP，不阻塞；CI 属后者）
 
 ---
 
@@ -1381,7 +1381,7 @@ from dcg.runtime import *      # 产物第一行
 | 全量测试 `python -X utf8 -m pytest tests/ -p no:cacheprovider` | 全部通过（规模与结果只登记在 `验收报告.md` §3.1，本文不复述） |
 | JSONata 语料（`examples/jx/*.jx`） | 263 条，逐条真实执行（解析/执行层 `tests/jx_corpus.py`） |
 | 冻结 conformance（`tests/fixtures/conformance.json`） | 50/50 编译、3/3 拒绝 |
-| 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（无 C 编译器时 16 PASS / 0 FAIL / 1 SKIP，不阻塞） |
+| 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（没有 C 编译器、或装了 C 编译器但没装 Cython 包时 16 PASS / 0 FAIL / 1 SKIP，不阻塞；CI 属后者） |
 | 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
 
 上表的性能数值只取自 GitHub Actions 的 `benchmark` workflow（`.github/workflows/benchmark.yml`，`ubuntu-latest` / Python 3.13）：CI 跑次产出 `perf_protocol_ci.json`（artifact `dcg-benchmark-<run_id>`），文档与 `evidence/perf_protocol.json` 只采用这类跑次，并写明 `run_id` 与 UTC `generated_at`（当前 `evidence/perf_protocol.json` 为 run `44920625327`，`generated_at` = `2026-11-21T15:44:11+0000`，Linux / CPython 3.13.18）；本机跑 `evidence/bench_run.py` 仅作开发自查（`provenance.source` = `local-provisional` 即表示尚未换成 CI 数值）。口径与本机噪声底见 [evidence/perf_methodology.md](<evidence/perf_methodology.md>) §5。
