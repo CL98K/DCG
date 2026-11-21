@@ -174,6 +174,26 @@ if sys.platform == "darwin":
                     RuntimeWarning,
                     stacklevel=2,
                 )
+    if _accel is None and _state["error"] is None:
+        # 与 Linux/Windows 分支的纪律对齐：目录里确实有候选产物、却一个都没加载
+        # 成功时必须出声。`_load()` 只在「文件存在但加载失败」时写 error；而
+        # 「期望的产物名根本不存在（架构后缀不对/文件名漂移）」此前完全静默 ——
+        # 用户只会看到 `status()["loaded"] is False`，不知道是没编译还是装错了。
+        _found = _candidates()
+        if _found:
+            _state["error"] = (
+                "macOS 加速产物未找到：期望 %s（platform.machine()=%s），"
+                "同目录候选：%s"
+                % (_wanted or "未知架构产物", platform.machine(), _found)
+            )
+            warnings.warn(
+                "Rust 加速后端加载失败（找不到期望的 macOS 产物 %s，"
+                "platform.machine()=%s），已退回纯 Python 路径。"
+                "同目录候选：%s。请按本机架构重新构建产物。"
+                % (_wanted or "未知架构产物", platform.machine(), _found),
+                RuntimeWarning,
+                stacklevel=2,
+            )
 else:
     try:
         from . import _accel  # noqa: F401  (标准导入：Linux → _accel.abi3.so，Windows → _accel.pyd)

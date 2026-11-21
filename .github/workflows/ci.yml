@@ -112,11 +112,51 @@ env:
 jobs:
   test:
     name: py${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    # `runs-on` 现在取矩阵里的 `os`：3.8/3.9 必须落在**仍提供它们预编译解释器**
+    # 的镜像上。背景（CI run 44909220923）：`ubuntu-latest` 已升到 26.04，
+    # `actions/setup-python` 的产物清单里没有为 Ubuntu 26.04 构建的 3.8/3.9，
+    # 于是 `py3.8` / `py3.9` 双双挂在 setup-python，报
+    #   `The version '3.8' with architecture 'x64' was not found for Ubuntu 26.04.`
+    #
+    # 依据（2026-11-21 现取的 actions/python-versions `versions-manifest.json`）：
+    # linux/x64 的 `platform_version` 里，3.8 分支最新 `3.8.18` 只有
+    # 20.04/22.04/24.04，3.9 分支最新 `3.9.25` 只有 22.04/24.04 —— **两者都没有
+    # 26.04 构建**；而 3.10–3.15 的最新稳定版都含 26.04，所以只有 3.8/3.9 需要换
+    # 镜像。这里选 `ubuntu-24.04`：两个版本都有它的产物，且比 22.04 退役更晚。
+    #
+    # 为什么不把 3.8/3.9 从矩阵里删掉：`pyproject.toml` 声明
+    # `requires-python = ">=3.8"`，且下面有 `syntax floor (3.8 grammar)` 这道门禁
+    # —— 删版本等于悄悄放弃已经声明的支持面，是掩盖问题不是修复。
+    #
+    # **runner 镜像会漂**：3.8/3.9 的预编译产物只存在于未被裁掉的旧镜像上。
+    # 24.04 退役时这两条要迁到下一个仍提供 3.8/3.9 产物的镜像（或改用源码构建
+    # 的解释器），**不要把版本从矩阵里删掉**；3.10–3.15 继续用 `ubuntu-latest`
+    # 滚动跟进。
+    runs-on: ${{ matrix.os }}
     strategy:
+      # 一个版本红不能遮住其他版本的结果。
       fail-fast: false
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        # 矩阵只用 `include` 写 8 条完整坐标，不再用 `python-version` 列表叠加
+        # `include`：后者会让没被 include 覆盖到的组合缺少 `os`，`runs-on` 求值成
+        # 空串，job 直接不跑（静默消失，不红）。
+        include:
+          - python-version: "3.8"
+            os: ubuntu-24.04
+          - python-version: "3.9"
+            os: ubuntu-24.04
+          - python-version: "3.10"
+            os: ubuntu-latest
+          - python-version: "3.11"
+            os: ubuntu-latest
+          - python-version: "3.12"
+            os: ubuntu-latest
+          - python-version: "3.13"
+            os: ubuntu-latest
+          - python-version: "3.14"
+            os: ubuntu-latest
+          - python-version: "3.15"
+            os: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
@@ -285,7 +325,8 @@ jobs:
           cat accept.log
           exit $rc
 
-  # 跨平台 pytest：上面 `test` job 只跑 ubuntu-latest，于是仓库里一批 Windows /
+  # 跨平台 pytest：上面 `test` job 只跑 ubuntu（24.04 与 latest 两种镜像，都是
+  # Linux），于是仓库里一批 Windows /
   # macOS 专属行为**从未在 CI 上验证过**：BOM 容忍、CRLF/LF、UTF-8 可解码、路径
   # 分隔符（`os.sep` 归一、`relpath` 转换）、打包数据里的 `*.pyd` / `*.so`，以及
   # `dcg/_accel/__init__.py:157` 那条 `sys.platform == "darwin"` 分支。
@@ -417,7 +458,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # 与 `test` job 的 3.8/3.9 同因同解：`ubuntu-latest` 已是 26.04，
+          # setup-python 没有它的 3.8 产物（CI run 44909220923 的
+          # `accel (ubuntu-latest)` 挂在 `The version '3.8' ... not found for
+          # Ubuntu 26.04.`）。这里**不能降级成 `strict_38: false`**：那会把
+          # 「本平台该有 3.8 却装不上」伪装成「本平台本来就没有」，abi3 断言
+          # 就从强制变可选。镜像按上面的同一份清单钉到 `ubuntu-24.04`（3.8 无
+          # 26.04 产物，24.04 有），`strict_38: true` 保持不变；24.04 退役时迁到
+          # 下一个仍提供 3.8 产物的镜像，不要关掉这条断言。
+          - os: ubuntu-24.04
             strict_38: true
           - os: windows-latest
             strict_38: true

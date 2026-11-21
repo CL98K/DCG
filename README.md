@@ -1358,7 +1358,7 @@ from dcg.runtime import *      # 产物第一行
 
 ### 7.3 分发形态：`py3-none-any` 的 wheel 里为什么躺着 4 个平台二进制
 
-`dist/dcg-2.2.5-py3-none-any.whl` 的 `WHEEL` 元数据写的是
+`dist/dcg-2.3.0-py3-none-any.whl` 的 `WHEEL` 元数据写的是
 `Root-Is-Purelib: true` 与 `Tag: py3-none-any`，但包内实际带了 4 个预编译的
 可选加速后端：
 
@@ -1384,7 +1384,7 @@ from dcg.runtime import *      # 产物第一行
 | 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（无 C 编译器时 16 PASS / 0 FAIL / 1 SKIP，不阻塞） |
 | 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
 
-上表的性能数值只取自 GitHub Actions 的 `benchmark` workflow（`.github/workflows/benchmark.yml`，`ubuntu-latest` / Python 3.13）：CI 跑次产出 `perf_protocol_ci.json`（artifact `dcg-benchmark-<run_id>`），文档与 `evidence/perf_protocol.json` 只采用这类跑次，并写明 `run_id` 与 UTC `generated_at`；本机跑 `evidence/bench_run.py` 仅作开发自查（`provenance.source` = `local-provisional` 即表示尚未换成 CI 数值）。口径与本机噪声底见 [evidence/perf_methodology.md](<evidence/perf_methodology.md>) §5。
+上表的性能数值只取自 GitHub Actions 的 `benchmark` workflow（`.github/workflows/benchmark.yml`，`ubuntu-latest` / Python 3.13）：CI 跑次产出 `perf_protocol_ci.json`（artifact `dcg-benchmark-<run_id>`），文档与 `evidence/perf_protocol.json` 只采用这类跑次，并写明 `run_id` 与 UTC `generated_at`（当前 `evidence/perf_protocol.json` 为 run `44909221009`，`generated_at` = `2026-11-21T13:32:29+0000`，Linux / CPython 3.13.18）；本机跑 `evidence/bench_run.py` 仅作开发自查（`provenance.source` = `local-provisional` 即表示尚未换成 CI 数值）。口径与本机噪声底见 [evidence/perf_methodology.md](<evidence/perf_methodology.md>) §5。
 
 仍存在的边界见 §6 的完整清单（那里逐条给出现状与证据），本节不再复述。
 

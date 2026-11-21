@@ -29,6 +29,9 @@ from __future__ import annotations
 import fnmatch
 import os
 import subprocess
+import sys
+
+import pytest
 
 #: 与 `tests/test_sync_contract.py:32` / `tests/test_packaging.py:26` 同一套定位方式，
 #: 不要再自己推导第三份（三份不一致时，谁也不知道该信哪个）。
@@ -57,19 +60,22 @@ _SKIP_SEGMENTS = (".egg-info/",)
 #: 除它以外的 `_tmp*`（例如 `_tmp_head_verify/`、`_tmp2/`）仍然算残留。
 _TMP_ROOT_ALLOWED = frozenset({"_tmp"})
 
-#: 「被 git 跟踪、但工作区里没有」的**已知**白名单。
+#: 历史说明：`PROGRESS.md` / `PROGRESS_LOG.md` 曾在「删除已落盘、但还没进索引」的
+#: 过渡期里挂在这份文件里 —— 当时 `git ls-files` 仍列着它们、工作区却没有，
+#: 字节检查必须先过滤掉（见 `_existing`），同时又要断言「不是无限期容忍」，
+#: 于是有了一份 `_ALLOWED_MISSING_TRACKED` 白名单，外加一条「白名单条目不许
+#: 重新出现」的清理断言。
 #:
-#: `git ls-files` 读索引，工作区删了文件而索引没动时，路径仍会出现在清单里。
-#: 那既不是磁盘状态也不是 HEAD 状态，字节检查必须先过滤掉它（`_existing`）。
+#: 那段过渡期已经结束：commit `ff4549f`（2.3.0）已 `git rm` 二者（`delete mode
+#: 100644`），索引与工作区**都不再有**这两个名字。白名单的前提因此失效 ——
+#: `_tracked_missing` 只从 `git ls-files` 的结果里挑缺失项，索引里没有它们，
+#: `missing` 就是空集，于是「白名单条目都在 `missing` 之外」恒成立，清理断言
+#: 反而变成恒红（CI 与本机同因，见 CI run `44909220923`）。
 #:
-#: 为什么这里是白名单而不是「缺失就一律跳过」：**索引与工作区不一致本身是要被
-#: 报告的事实**，只是这两条的成因已经查清并且不由本仓库的卫生规则裁决 ——
-#: `PROGRESS.md` / `PROGRESS_LOG.md` 是运行时状态区，`AGENTS.md` 的「轻量任务与
-#: 持久化」节规定状态按会话隔离（`<会话标识>_PROGRESS.md`），根目录下的固定名字
-#: 于是被删掉了，但删除还没进索引。它们一旦真的不该存在，该做的是 `git rm`；
-#: 在那之前，本文件的任务是「别让字节检查因为一个不存在的文件而红，同时别把
-#: 缺失本身藏起来」—— 所以两个方向都断言（见 BOM 测试尾部）。
-_ALLOWED_MISSING_TRACKED = frozenset({"PROGRESS.md", "PROGRESS_LOG.md"})
+#: 所以这里不再有缺失白名单：**索引里有、工作区没有**一律视为 `git rm` 漏了，
+#: 由 `test_tracked_text_files_have_no_bom` 尾部的 `missing` 断言报告。这两个名字
+#: 当前的事实是「索引没有、磁盘也没有」，两者一致，不需要任何豁免；若将来根目录
+#: 固定名又被提交，那是提交内容该不该有的问题，不是白名单该不该留的问题。
 
 #: 历史遗留 BOM，豁免（全部在 `evidence/`，都是早期用 PowerShell 落盘的记录文件）。
 #:
@@ -160,7 +166,7 @@ def _existing(files: list) -> list:
 
     只用它喂给 `_read_bytes` 做字节检查。「索引里有、磁盘上没有」不是静默
     忽略项：那件事由 `test_tracked_text_files_have_no_bom` 里的缺失断言单独
-    守护，缺一个白名单外的文件照样会红。
+    守护，缺任何一个文件都会红（本文件不再有缺失白名单）。
     """
     missing = set(_tracked_missing(files))
     return [rel for rel in files if rel not in missing]
@@ -186,9 +192,9 @@ def test_tracked_text_files_have_no_bom():
     为什么这条值得一条测试：BOM 不改变 Python 的 import 结果，本地一切正常，
     只在「逐字节比对」的地方炸，而炸点离原因很远（`sha1` 不符、`# dcg:` 块不等）。
 
-    字节检查只能查**磁盘上存在的**文件；索引里还挂着而工作区已删的路径见
-    `_ALLOWED_MISSING_TRACKED`，它们的台账在这里一并断言 —— 白名单外的缺失
-    会红，白名单自己过期（文件又回来了 / 不再是跟踪文件）也会红。
+    字节检查只能查**磁盘上存在的**文件；索引里还挂着而工作区已删的路径由本
+    测试尾部的 `missing` 断言报告，`test_missing_tracked_path_is_still_reported`
+    则把这条不变量单独钉住（注入一个假缺失路径，要求这里仍然红）。
     """
     files = _tracked_files()
     offenders = []
@@ -210,18 +216,47 @@ def test_tracked_text_files_have_no_bom():
     stale = sorted(p for p in _BOM_ALLOWED if p not in tracked)
     assert not stale, "BOM 白名单里有已不存在（或已不被跟踪）的路径，请清理：%s" % stale
 
-    # 「索引里有、工作区没有」的台账：不藏、也不无限期容忍。
+    # 不变量（原 `:215` 的 `unexpected` 一侧）：「索引里有、工作区没有」一律是缺陷
+    # （`git rm` 漏了，或文件被临时挪走而索引没跟着动），必须红。这条与上面删掉的
+    # 白名单清理无关，不能因为白名单退出历史而一起消失；
+    # 回归保护见 `test_missing_tracked_path_is_still_reported`。
     missing = _tracked_missing(files)
-    unexpected = [p for p in missing if p not in _ALLOWED_MISSING_TRACKED]
-    assert not unexpected, (
+    assert not missing, (
         "以下文件仍在 git 索引里但工作区已删除（多半是 `git rm` 漏了）：\n  "
-        + "\n  ".join(unexpected)
+        + "\n  ".join(missing)
         + "\n若是真该删，请 `git rm`；若只是临时挪走，请恢复后再跑测试。"
     )
-    resolved = sorted(p for p in _ALLOWED_MISSING_TRACKED if p not in missing)
-    assert not resolved, (
-        "以下路径曾登记为「已删除但仍在索引」，现在工作区又有了 —— 白名单该清理：\n  "
-        + "\n  ".join(resolved)
+
+
+def test_missing_tracked_path_is_still_reported(monkeypatch):
+    """回归保护：「索引里有、工作区没有」必须继续让 BOM 测试变红。
+
+    清理过期的 `_ALLOWED_MISSING_TRACKED` 时，最容易顺手删掉的就是 BOM 测试
+    尾部那条 `missing` 断言 —— 它们挤在同一段里，看起来像同一件事。这个用例
+    把那条不变量单独钉住：往 `_tracked_files()` 的结果里注入一个磁盘上不存在
+    的路径（不改名、不删仓库文件，也不碰 git 索引），直接调用 BOM 测试，要求
+    它因该路径而 `AssertionError`，且报错信息点名这条路径。
+
+    注意：这里**不能**反过来断言测试通过 —— 注入了缺失路径还绿，就等于
+    `missing` 一侧已经失效。
+    """
+    ghost = "_tmp/hygiene_missing_tracked_ghost.py"
+    assert not os.path.exists(os.path.join(_ROOT, ghost)), (
+        "探针路径必须真的不存在，否则本用例证明不了「缺失」：%s" % ghost
+    )
+
+    real_tracked = _tracked_files
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_tracked_files",
+        lambda: sorted(list(real_tracked()) + [ghost]),
+    )
+
+    with pytest.raises(AssertionError) as excinfo:
+        test_tracked_text_files_have_no_bom()
+
+    assert ghost in str(excinfo.value), (
+        "失败信息必须点名缺失路径，实际为：%r" % str(excinfo.value)
     )
 
 

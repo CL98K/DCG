@@ -43,8 +43,10 @@ _ARCH = os.path.join(_ROOT, "DCG 整体设计方案与架构文档.md")
 #: 区间里蒙混过关（把 10 改成 11 只是把另一处环境差异钉死，不是守护）。现在改成
 #: 显式登记表，两个方向都钉住：
 #:
-#: * 条数：报告里的「收集数 - passed」必须**等于**登记表在当前环境下算出的条数
-#:   （见 ``_expected_skips()``），不再是「落在某个区间」；
+#: * 条数：登记表在当前环境下算出的条数（见 ``_expected_skips()``）必须出现在报告
+#:   按环境分叉记录的「收集数 - passed」台账里 —— 反过来，报告里也不许出现登记表
+#:   解释不了的差额。单一数字只可能对某一种环境成立（是否装了可选依赖 `jsonata`、
+#:   工作树是否干净、根下有没有状态区文件，各差一两条），所以报告要逐环境各记一行；
 #: * 身份：登记表里的每个 nodeid 必须真的出现在 `--collect-only` 输出里 —— 用例被
 #:   删掉或改名后登记表会腐烂，等于豁免了一个不存在的用例。
 #:
@@ -170,6 +172,18 @@ def _expected_skips() -> tuple:
     return tuple(expected)
 
 
+def _registered_skip_counts() -> set:
+    """登记表在**所有**环境下能算出的跳过条数（必然项 + 三个开关的幂集，至多 8 个）。
+
+    报告是「按环境分叉的台账」：每个环境记的差额都必须等于 ``len(_expected_skips())``
+    的某个可能取值，而不是某个写死的数字。这个集合就是「台账允许出现的差额」。
+    """
+    counts = {len(_ALWAYS_SKIPPED)}
+    for group in (_NO_JSONATA_SKIPPED, _CLEAN_TREE_SKIPPED, _NO_STATE_FILE_SKIPPED):
+        counts |= {n + len(group) for n in counts}
+    return counts
+
+
 #: 由工具 `生成` 的中间产物，不是证据、不该登记进 `验收报告.md`。
 #:
 #: 为什么需要这一条：CI（`.github/workflows/ci.yml`）里跑 `pip install -e .`
@@ -269,9 +283,12 @@ def test_docs_other_than_report_have_no_test_counts():
 def test_report_test_count_matches_collection():
     """`验收报告.md` 是测试计数的唯一出处，且必须与真实收集数一致。
 
-    「收集数 - passed」的差额只允许由 ``_expected_skips()`` 点名的环境性跳过构成：
-    条数必须**精确等于**登记表在当前环境算出的条数（不算区间），登记表本身也用
-    `--collect-only` 的 nodeid 反查，避免它腐烂成一个豁免不存在用例的空转名单。
+    「收集数 - passed」的差额只允许由 ``_expected_skips()`` 点名的环境性跳过构成。
+    不同环境（是否装了可选依赖 ``jsonata``、工作树是否干净、根下有没有状态区文件）
+    的差额本来就不同，所以判据不是某个写死的数字，而是**当前环境下登记表算出的
+    条数**：它必须出现在报告按环境分叉记录的台账里；报告里也不许出现登记表算不出
+    来的差额。登记表本身用 `--collect-only` 的 nodeid 反查，避免它腐烂成一个豁免
+    不存在用例的空转名单。
     """
     total = _collect_counts()
     report = _read(_REPORT)
@@ -302,14 +319,21 @@ def test_report_test_count_matches_collection():
     )
 
     expected = _expected_skips()
-    for passed, _failed in pairs:
-        n_skipped = total - passed
-        assert n_skipped == len(expected), (
-            "验收报告里 %d tests - %d passed = %d 条跳过，但当前环境登记的跳过是 %d 条："
-            "%s。差额必须**全部**是已登记的环境性跳过；新写的 skip 要先登记进 "
-            "`_ALWAYS_SKIPPED` / 对应的条件登记表，并在 `验收报告.md` 里同步口径"
-            % (total, passed, n_skipped, len(expected), list(expected))
-        )
+    documented = {total - passed for passed, _failed in pairs}
+    explainable = _registered_skip_counts()
+    assert len(expected) in documented, (
+        "当前环境按登记表应跳过 %d 条：%s。但 `验收报告.md` 里没有任何一条"
+        "「收集数(%d) - passed」等于 %d（现有 %s）。报告是**按环境分叉的台账**："
+        "可选依赖 jsonata、工作树是否干净、根下有无状态区文件各自差一两条，必须"
+        "逐环境各记一行计数。新写的 skip 要先登记进 `_ALWAYS_SKIPPED` / 对应的"
+        "条件登记表，再在报告里补同环境的计数"
+        % (len(expected), list(expected), total, len(expected), sorted(documented))
+    )
+    assert documented <= explainable, (
+        "`验收报告.md` 里出现了登记表解释不了的跳过条数 %s（登记表在任意环境下只能"
+        "算出 %s）；差额必须**全部**是已登记的环境性跳过"
+        % (sorted(documented - explainable), sorted(explainable))
+    )
 
 
 def test_report_test_file_table_sum_matches_collection():

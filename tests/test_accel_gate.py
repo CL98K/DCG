@@ -12,20 +12,69 @@
 `i64` 之外的大整数；`float` 与 `int` 在同一集合里要合并；`UNDEF`；空数组；标量单值提升。
 """
 import importlib
+import importlib.machinery
+import importlib.util
 import inspect
 import math
 import os
 from pathlib import Path
+import platform
 import random
 import re
 import shutil
 import sys
 import unittest
+from unittest import mock
 import warnings
 
 from dcg import runtime as rt
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _host_artifact_name():
+    """本平台上 `dcg/_accel` 期望的产物文件名。
+
+    坏二进制用例必须按平台造对应形态：darwin 的加载器只认
+    `_accel-macos-{arch}.abi3.so`，在 macOS 上塞一个 `_accel.pyd` 永远测不到
+    `_load()` 的失败分支（连文件都找不到，静默返回 None）。
+    """
+    if sys.platform == "darwin":
+        from dcg import _accel as host
+        return host._macos_artifact_name(platform.machine()) or "_accel.abi3.so"
+    return "_accel.pyd"
+
+
+def _host_stub_name():
+    """`TestExportContract` 造假扩展时用的文件名。
+
+    非 darwin 走 `from . import _accel`，纯 Python 的 `_accel.py` 就能被导入；
+    darwin 只认带架构后缀的产物名，所以要用那张表的实际值。
+    """
+    return _host_artifact_name() if sys.platform == "darwin" else "_accel.py"
+
+
+class _SourceAsExtensionLoader:
+    """把 Python 源码当扩展模块执行的最小 loader。
+
+    macOS 的产物是 Mach-O，Windows/Linux 上造不出可加载的 `.abi3.so`；但导出面
+    用例要验的是**加载之后**的 `_check_exports()`。用它临时替换
+    `importlib.machinery.ExtensionFileLoader`，只绕过「二进制格式」一步，其余
+    （找文件、注册 `sys.modules`、异常处理、导出面校验）仍走 `_load()` 真实路径。
+    """
+
+    def __init__(self, fullname, path):
+        self.fullname = fullname
+        self.path = path
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        with open(self.path, encoding="utf-8") as fh:
+            source = fh.read()
+        exec(compile(source, self.path, "exec"), module.__dict__)
+
 
 GATED = ("_mn", "_mx", "_av", "_ds")
 
@@ -745,19 +794,20 @@ class TestLoaderStatus(unittest.TestCase):
         return module, caught
 
     def test_corrupt_binary_warns_with_reason_and_status(self):
-        pkg = self._make_package({"_accel.pyd": b"not a real extension"})
+        name = _host_artifact_name()
+        pkg = self._make_package({name: b"not a real extension"})
         module, caught = self._import_package(pkg, "dcg_fake_accel_corrupt")
 
         self.assertFalse(module.status()["loaded"])
         self.assertTrue(module.status()["error"],
                         "加载失败但 status()['error'] 是空的")
-        self.assertIn("_accel.pyd", module.status()["candidates"])
+        self.assertIn(name, module.status()["candidates"])
         messages = [str(w.message) for w in caught
                     if issubclass(w.category, RuntimeWarning)]
         self.assertTrue(messages,
                         "目录里有候选二进制却加载失败，必须发 RuntimeWarning（否则"
                         "双活悄悄退化成单活，用户永远不知道）")
-        self.assertIn("_accel.pyd", messages[0], "警告里没说查找过的文件")
+        self.assertIn(name, messages[0], "警告里没说查找过的文件")
         self.assertIn("纯 Python", messages[0], "警告里没说明已退回纯 Python")
 
     def test_missing_binary_is_silent(self):
@@ -809,7 +859,14 @@ class TestExportContract(unittest.TestCase):
                    "pgi", "tms", "zp")
 
     def _import_package(self, exports):
-        """造一个带假 `_accel` 的包并导入，返回 `(module, 捕获的警告)`。"""
+        """造一个带假 `_accel` 的包并导入，返回 `(module, 捕获的警告)`。
+
+        darwin 分支不走 `from . import _accel`，而是 `_load()` 手动加载带架构后缀
+        的产物；所以 macOS 上桩文件必须叫 `_accel-macos-{arch}.abi3.so`，并临时把
+        `ExtensionFileLoader` 换成能执行 Python 源码的 loader（真 Mach-O 在
+        Windows/Linux 上造不出来）。桩里只有导出符号，加载后照样走
+        `_check_exports()` —— 验的仍是「缺符号 warning / 完整静默」的原语义。
+        """
         pkg = self.PKG_ROOT / self._testMethodName
         shutil.rmtree(pkg, ignore_errors=True)
         pkg.mkdir(parents=True)
@@ -817,7 +874,8 @@ class TestExportContract(unittest.TestCase):
         shutil.copy2(self.ROOT / "dcg" / "_accel" / "__init__.py", pkg / "__init__.py")
         stub = ["# 假扩展：只有这些名字，模拟旧产物。"]
         stub += ["%s = lambda *a, **k: None" % n for n in exports]
-        (pkg / "_accel.py").write_text("\n".join(stub) + "\n", encoding="utf-8")
+        stub_name = _host_stub_name()
+        (pkg / stub_name).write_text("\n".join(stub) + "\n", encoding="utf-8")
 
         modname = "dcg_fake_accel_exports_%s" % self._testMethodName
         spec = importlib.util.spec_from_file_location(
@@ -827,7 +885,12 @@ class TestExportContract(unittest.TestCase):
         try:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                spec.loader.exec_module(module)
+                if sys.platform == "darwin":
+                    with mock.patch.object(importlib.machinery, "ExtensionFileLoader",
+                                           _SourceAsExtensionLoader):
+                        spec.loader.exec_module(module)
+                else:
+                    spec.loader.exec_module(module)
         finally:
             sys.modules.pop(modname, None)
             for extra in [n for n in sys.modules if n.startswith(modname + ".")]:
@@ -855,7 +918,7 @@ class TestExportContract(unittest.TestCase):
         for name in ("fb", "ud", "ue"):
             self.assertIn(name, msg, "警告里没点名缺了 %s" % name)
         self.assertIn("16", msg, "警告里没说源码要求多少个")
-        self.assertIn("_accel.py", msg, "警告里没说清是哪个产物文件")
+        self.assertIn(_host_stub_name(), msg, "警告里没说清是哪个产物文件")
         self.assertIn("重新构建", msg, "警告里没给出可执行的处置动作")
 
     def test_complete_binary_is_silent(self):
@@ -908,6 +971,177 @@ class TestExportContract(unittest.TestCase):
                          "mt（$match）的 Rust 实现已于 2.2.5 删除（实测 0.56–0.68× "
                          "负优化），不再是导出候选；把它加进必需集合会让完整产物"
                          "被判成「缺符号」，而那个符号已经不存在了")
+
+
+class TestDarwinBranchOnAnyHost(unittest.TestCase):
+    """把 `sys.platform` 改成 "darwin"，在本机把 macOS 加载分支真跑一遍。
+
+    产品侧 macOS 分支与 Linux/Windows 分支是两套代码：前者 `_load()` 手动加载
+    `_accel-macos-{arch}.abi3.so`，后者 `from . import _accel`。CI 的 Windows/Linux
+    job 永远走不到前者，真实 macOS job 只有一条 —— 回归只能等跨平台 CI 才红
+    （run 44909220923 的 3 条 macos-only 红就是这么漏出来的）。
+
+    这里复制包目录、临时把 `sys.platform` 置为 "darwin"、`platform.machine()`
+    固定成 arm64/x86_64，直接 exec 包副本，覆盖：
+    * 期望产物缺失但目录里有候选 → `status()["error"]` 非空 + 一条 RuntimeWarning；
+    * 目录里什么都没有（源码树常态）→ 静默、error 为 None；
+    * 坏二进制 → error + warning；
+    * 导出面校验（13 导出 → missing 三项 + 一条 warning；16 导出 → 零 warning）。
+    """
+
+    ROOT = Path(__file__).resolve().parents[1]
+
+    #: 与 `TestLoaderStatus.PKG_ROOT` 同样的理由：包目录必须**可列举**。
+    PKG_ROOT = ROOT / "_tmp" / "build" / "accel_gate_darwin"
+
+    @staticmethod
+    def _wanted(machine):
+        """darwin 产物名取产品侧那张表，测试不另写映射。"""
+        from dcg import _accel as host
+        return host._macos_artifact_name(machine)
+
+    def _make_package(self, tag, binaries):
+        pkg = self.PKG_ROOT / tag
+        shutil.rmtree(pkg, ignore_errors=True)
+        pkg.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, pkg, ignore_errors=True)
+        shutil.copy2(self.ROOT / "dcg" / "_accel" / "__init__.py", pkg / "__init__.py")
+        for name, data in binaries.items():
+            (pkg / name).write_bytes(data)
+        return pkg
+
+    def _import_as_darwin(self, pkg, modname, machine, fake_loader=False):
+        """在模拟 darwin 下 exec 包副本，返回 `(module, 捕获的警告)`。
+
+        `fake_loader=True` 时把 `ExtensionFileLoader` 换成源码 loader，让写在
+        产物名里的 Python 桩能被 `_load()` 加载 —— 真 Mach-O 在非 macOS 上造不
+        出来，而导出面校验发生在这之后。
+        """
+        spec = importlib.util.spec_from_file_location(
+            modname, pkg / "__init__.py", submodule_search_locations=[str(pkg)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[modname] = module
+        try:
+            with mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(platform, "machine", return_value=machine):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    if fake_loader:
+                        with mock.patch.object(importlib.machinery,
+                                               "ExtensionFileLoader",
+                                               _SourceAsExtensionLoader):
+                            spec.loader.exec_module(module)
+                    else:
+                        spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(modname, None)
+            for extra in [n for n in sys.modules if n.startswith(modname + ".")]:
+                sys.modules.pop(extra, None)
+        return module, caught
+
+    @staticmethod
+    def _messages(caught):
+        return [str(w.message) for w in caught
+                if issubclass(w.category, RuntimeWarning)]
+
+    @staticmethod
+    def _stub(exports):
+        lines = ["# 假扩展：只有这些名字，模拟旧产物。"]
+        lines += ["%s = lambda *a, **k: None" % n for n in exports]
+        return "\n".join(lines) + "\n"
+
+    def test_darwin_branch_reports_missing_artifact(self):
+        """期望产物名不存在、但目录里有候选 → 不许静默（Linux/Windows 早就报警）。"""
+        for machine in ("arm64", "x86_64"):
+            with self.subTest(machine=machine):
+                wanted = self._wanted(machine)
+                self.assertIsNotNone(wanted, "测试假定了常见的 macOS 架构")
+                pkg = self._make_package(
+                    "missing_%s" % machine,
+                    {"_accel.pyd": b"stale windows artifact"})
+                module, caught = self._import_as_darwin(
+                    pkg, "dcg_darwin_missing_%s" % machine, machine)
+
+                st = module.status()
+                self.assertFalse(st["loaded"])
+                self.assertTrue(st["error"],
+                                "macOS 上产物名对不上时 status()['error'] 是空的")
+                self.assertIn(wanted, st["error"],
+                              "error 里没说期望哪个产物名：%r" % (st["error"],))
+                messages = self._messages(caught)
+                self.assertEqual(1, len(messages),
+                                 "候选存在却加载失败必须发且只发一条警告：%r"
+                                 % (messages,))
+                self.assertIn(wanted, messages[0])
+                self.assertIn("_accel.pyd", messages[0],
+                              "警告里没列出同目录候选")
+                self.assertIn("纯 Python", messages[0])
+
+    def test_darwin_branch_is_silent_when_nothing_compiled(self):
+        """源码树里没编译 macOS 产物是正常情况：不 warning、error 为空。"""
+        for machine in ("arm64", "x86_64"):
+            with self.subTest(machine=machine):
+                pkg = self._make_package("silent_%s" % machine, {})
+                module, caught = self._import_as_darwin(
+                    pkg, "dcg_darwin_silent_%s" % machine, machine)
+
+                st = module.status()
+                self.assertFalse(st["loaded"])
+                self.assertEqual([], st["candidates"])
+                self.assertIsNone(st["error"])
+                self.assertEqual([], self._messages(caught),
+                                 "没编译产物不该警告")
+
+    def test_darwin_branch_corrupt_artifact_warns(self):
+        """期望产物存在但是坏二进制：`_load()` 的失败路径在 darwin 上同样出声。"""
+        for machine in ("arm64", "x86_64"):
+            with self.subTest(machine=machine):
+                wanted = self._wanted(machine)
+                pkg = self._make_package(
+                    "corrupt_%s" % machine, {wanted: b"not a real extension"})
+                module, caught = self._import_as_darwin(
+                    pkg, "dcg_darwin_corrupt_%s" % machine, machine)
+
+                st = module.status()
+                self.assertFalse(st["loaded"])
+                # `_load()` 把异常原文（Windows 上是 "DLL load failed…"，
+                # macOS 上是 dlopen 的文本）塞进 error；文件名由 warning 负责，
+                # 所以这里只断言「有 error」，不在 error 里找文件名。
+                self.assertTrue(st["error"], "坏二进制必须留下 error 原因")
+                messages = self._messages(caught)
+                self.assertEqual(1, len(messages), "%r" % (messages,))
+                self.assertIn(wanted, messages[0])
+                self.assertIn("文件：", messages[0])
+                self.assertIn("纯 Python", messages[0])
+
+    def test_darwin_export_contract(self):
+        """模拟 darwin 下导出面语义：13 导出 → 一条警告；16 导出 → 零警告。"""
+        for machine in ("arm64", "x86_64"):
+            wanted = self._wanted(machine)
+            with self.subTest(machine=machine, exports="old"):
+                pkg = self._make_package("old_%s" % machine, {})
+                (pkg / wanted).write_text(
+                    self._stub(TestExportContract.OLD_EXPORTS), encoding="utf-8")
+                module, caught = self._import_as_darwin(
+                    pkg, "dcg_darwin_old_%s" % machine, machine, fake_loader=True)
+                st = module.status()
+                self.assertTrue(st["loaded"])
+                self.assertEqual(["fb", "ud", "ue"], st["missing"])
+                messages = self._messages(caught)
+                self.assertEqual(1, len(messages), "%r" % (messages,))
+                self.assertIn(wanted, messages[0])
+
+            with self.subTest(machine=machine, exports="complete"):
+                pkg = self._make_package("complete_%s" % machine, {})
+                (pkg / wanted).write_text(
+                    self._stub(TestExportContract._required()), encoding="utf-8")
+                module, caught = self._import_as_darwin(
+                    pkg, "dcg_darwin_complete_%s" % machine, machine,
+                    fake_loader=True)
+                st = module.status()
+                self.assertTrue(st["loaded"])
+                self.assertEqual([], st["missing"])
+                self.assertEqual([], self._messages(caught))
 
 
 class TestCIDriftCheck(unittest.TestCase):
