@@ -69,10 +69,10 @@ def _run(fields, rows, tables, shape="rows", extra=None):
     src = dcg.generate(schema)
     ns = {}
     exec(compile(src, "<join>", "exec"), ns)
-    # 没有 `$lookup` 的 schema 仍生成单参 `run(_d)`，多传 tables 会 TypeError
-    if "tables=None" in src:
-        return src, ns["run"](rows, tables=tables)
-    return src, ns["run"](rows)
+    # 签名统一为 `run(_d,tables=None)`：无论 schema 有没有 `$lookup`，
+    # 传 tables 都合法；不含 `$lookup` 时该参数被安全忽略。
+    assert "def run(_d,tables=None):" in src, src.splitlines()[:1]
+    return src, ns["run"](rows, tables=tables)
 
 
 def _field(expr, typ="any", optional=True):

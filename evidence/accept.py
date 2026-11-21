@@ -263,6 +263,8 @@ def g_generate_selfcheck():
     return PASS, "dcg/codegen.py validates its own emitted source"
 
 
+#: 本地加固用的文本黑名单（分析器在 tests/codegen_rules.py；这里只是
+#: 更粗更严的一道额外扫描，`= None` 在任意位置都算）。
 _ZERO_DISPATCH = ("isinstance", "doc.items()", "chain(", "= None")
 
 
@@ -309,63 +311,86 @@ def _budget_schemas():
     return picked
 
 
+#: 九条生成码形态规则的判据**唯一真源**是 `tests/codegen_rules.py`（`CHECKS` /
+#: `run_all`）。accept 必须保持零第三方依赖，所以既不能 `import pytest`，也不把
+#: `tests/` 塞进 `sys.path`：按文件路径把它当库加载（该模块自己只 import ast/re）。
+#: 手法与 `_bench_cython_module()` 相同。
+RULES_MODULE = "_dcg_codegen_rules"
+RULES_PATH = os.path.join(ROOT, "tests", "codegen_rules.py")
+
+
+def _codegen_rules():
+    """把 `tests/codegen_rules.py` 当库导入 —— 九条规则判据的唯一真源。"""
+    import importlib.util
+    if not os.path.exists(RULES_PATH):
+        raise NotReady("tests/codegen_rules.py")
+    if RULES_MODULE in sys.modules:
+        return sys.modules[RULES_MODULE]
+    spec = importlib.util.spec_from_file_location(RULES_MODULE, RULES_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[RULES_MODULE] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as e:                                  # noqa: BLE001
+        sys.modules.pop(RULES_MODULE, None)
+        raise NotReady("import tests/codegen_rules.py",
+                       f"{type(e).__name__}: {e}") from e
+    return mod
+
+
+def _cython_product(schema):
+    """`cython=True` 产物（纯字符串生成，不需要 C 编译器）。取不到就抛 NotReady。"""
+    try:
+        import dcg
+    except Exception as e:                                  # noqa: BLE001
+        raise NotReady("import dcg", f"{type(e).__name__}: {e}") from e
+    try:
+        return dcg.generate(schema, cython=True)
+    except Exception as e:                                  # noqa: BLE001
+        raise NotReady(f"generate({schema.get('name')}, cython=True)",
+                       f"{type(e).__name__}: {e}") from e
+
+
 def g_zero_redundancy():
-    """CONTRACT -- zero-redundancy, the *structurally checkable subset* only.
+    """CONTRACT -- 九条生成码形态规则（`DCG 接口实现细节文档.md` §4.2）。
 
-    The nine shape rules are the contract (`DCG 接口实现细节文档.md` §4.2); this
-    gate deliberately judges only what a plain text scan of the M0 product can
-    decide, so its name must not be read as "the whole nine".
+    判据实现**不在本文件**：`evidence/accept.py` 只调用
+    `tests/codegen_rules.py::run_all(body, schema, cython_source)`，与该模块在
+    `tests/test_codegen_snapshot.py::TestZeroRedundancy`、
+    `tests/test_e2e_flight.py::TestCodegenRules::test_zero_redundancy` 里被调用的
+    是同一份代码。门禁名/标签保留（历史报告按名字引用门禁），但它现在跑的是
+    **全九条**分析器，不再只是「结构上可判的子集」。
 
-    Covered here:
-      * rule 1 -- the plain `R[N]` form only. It is about *repeated subscripting*,
-        not about a magic variable name: the emitter is free to bind
-        `_R5 = R[5]` or inline `R[5]` once. What must not happen is `R[5]` (or
-        any equivalent prefix) being re-read per field. The chained
-        `R[5]['a']`/`R[5][0]` half needs the full prefix walk, which lives in
-        `tests/test_codegen_snapshot.py::TestZeroRedundancy`.
-      * rule 2 -- identity assignments, bound-but-unused names, `= None` stubs.
-      * rule 5 -- `isinstance` dispatch (with `chain(`/`.items()` as the
-        runtime-shape markers that must not appear either).
-
-    Not covered here (a text scan cannot see it) -- owned by the test suite:
-      * rule 3 (passthrough buffer/method binding), rules 7/8/9 (guard count,
-        naming determinism, Cython parity) and rule 6 (`compile()` exactly once,
-        which needs a `builtins.compile` spy):
-        `tests/test_codegen_snapshot.py::TestZeroRedundancy`
-      * all nine on CAP/M0 at once, through the analysers in
-        `tests/codegen_rules.py`:
-        `tests/test_e2e_flight.py::TestCodegenRules::test_zero_redundancy`
+    本文件另外保留的三条**本地加固**文本扫描（比分析器更粗、更严，收敛后不许
+    比原来松）：`_ZERO_DISPATCH` 里的 `= None` 任意位置、`_R[N]` 绑定后从不使用、
+    以及「一个行下标都没发出来」（字段被按位置读）。九条里有两条分析器覆盖不到
+    ——规则 4（无冗余类型转换）与规则 6（`compile()` 恰好一次）—— 它们由
+    `tests/test_codegen_snapshot.py` 的 `int(`/`float(` 文本断言与
+    `builtins.compile` spy 守；文本扫描数不出 compile 调用次数，本门禁不假装能判。
     """
+    CR = _codegen_rules()
     body, _ = _body(M0)
+    cy = _cython_product(M0)
+    report = CR.run_all(body, M0, cy)
     problems = []
+    for name, ok, detail, obs in report:
+        if not ok:
+            problems.append(f"rule {name}: {detail}" + (f" | {obs}" if obs else ""))
+    # --- 本地加固（CR 之外的更严文本扫描）-------------------------------------
     for pat in _ZERO_DISPATCH:
         if pat in body:
-            problems.append(f"forbidden pattern {pat!r}")
-    subscripts = re.findall(r"\bR\[(\d+)\]", body)
-    idxs = list(subscripts)
-    total = len(idxs)
-    for i in set(idxs):
-        n = idxs.count(i)
-        if n > 1:
-            problems.append(f"row subscript R[{i}] re-read {n}x (rule 1: bind the "
-                            f"prefix once, e.g. _R5=R[5])")
-    # Rule 2/3: a bound name must be *used*; an identity assignment (_x=_x) or a
-    # one-off temp that exists only to be returned is noise.
+            problems.append(f"forbidden pattern {pat!r} (local text scan)")
+    idxs = re.findall(r"\bR\[(\d+)\]", body)
     bound = dict(re.findall(r"^[ \t]*(\w+)\s*=\s*R\[(\d+)\]\s*$", body, re.M))
     for name, idx in bound.items():
         if len(re.findall(rf"\b{re.escape(name)}\b", body)) < 2:
             problems.append(f"bound {name}=R[{idx}] is never used (rule 2)")
-    for m in re.finditer(r"^[ \t]*(\w+)\s*=\s*(\w+)\s*$", body, re.M):
-        if m.group(1) == m.group(2):
-            problems.append(f"identity assignment {m.group(1)}={m.group(2)} (rule 2)")
     if not idxs and not bound:
         problems.append("no row subscript emitted at all (fields may be read positionally)")
-    # rule 6 (`compile()` exactly once) is NOT asserted here -- a text scan cannot
-    # count compile calls. It is proven by the `builtins.compile` spy in
-    # `tests/test_codegen_snapshot.py::TestZeroRedundancy::test_compiles_exactly_once_without_none_stub`.
     detail = (f"subscripts={idxs} (each prefix <=1x), "
-              f"rules 1/2/5 checked structurally (subset; rules 3/6/7/8/9 "
-              f"live in the test suite)")
+              f"nine shape rules via tests/codegen_rules.py: "
+              + ", ".join(f"{name}={'ok' if ok else 'RED'}"
+                          for name, ok, _d, _o in report))
     return (FAIL if problems else PASS), ("; ".join(problems) if problems else detail)
 
 
@@ -377,7 +402,7 @@ def g_char_budget():
 
     函数体保留只为了便于人工按需查看实测值（`python -c` 直接调），不再进入判决。
     硬指标只剩代码可读（九条形态规则，见 `DCG 接口实现细节文档.md` §4.2；
-    其中结构上可判的子集由 `g_zero_redundancy` 判定）。
+    九条全由 `g_zero_redundancy` 调用 `tests/codegen_rules.py::run_all` 判定）。
     """
     parts = []
     for label, schema in _budget_schemas():
@@ -922,9 +947,10 @@ GATES = [
     ("product parses as Python (no assignment in lambda)", g_gen_src_parses),
     ("generate() self-checks its own output", g_generate_selfcheck),
     ("generated source is self-contained", g_gen_src_compiles_clean),
-    # 名字里不带数字：门禁只判九条形态规则中结构上可判的子集（1/2/5），
-    # 其余见 g_zero_redundancy 的 docstring。
-    ("zero-redundancy: structurally checkable subset", g_zero_redundancy),
+    # 名字里不带数字（历史报告按名字引用门禁）：门禁现在跑全九条，判据实现
+    # 在 tests/codegen_rules.py，见 g_zero_redundancy 的 docstring。
+    ("zero-redundancy: nine shape rules (tests/codegen_rules.py)",
+     g_zero_redundancy),
     ("sentinel integrity: undefined is a distinct object", g_sentinel_integrity),
     # char budget 已整条删除（「字符预算 直接删掉，没啥用，
     # 我不关心，性能和代码可读才是硬指标」）。不能再留成 SKIP：这个 runner 把 SKIP

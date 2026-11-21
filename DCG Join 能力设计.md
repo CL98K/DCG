@@ -21,8 +21,9 @@ schema 只描述「一行输入 → 一行输出」，输入里没有第二张�
 1. 在行内表达式里直接描述「取另一张表的列 / 整行 / 一对多集合」，不新增顶层声明块。
 2. 右表运行时注入：`run(data, tables=...)`；不嵌入产物、不写模块级全局。
 3. 覆盖 N:1 取列、取整行、多跳、复合键、1:N 数组、1:N 聚合、区间（非等值）、semi/anti、fanout——全部已实现，用例见 §10。
-4. **不含 `$lookup` 的 schema：产物源码与 `run` 签名逐字节不变**（`run(_d)` 单参、不 import `_tm`）。
-   **修订（v0.3）**：v0.2 的第 4 条是「两参 `$lookup` 语义不变」。该形态已删除（§3.3），这条换成「无 `$lookup` 的产物不变」——这才是真正需要守住的不变量，由 golden 快照守护。
+4. **不含 `$lookup` 的 schema：产物里不出现表连接的任何东西**（不 import `_tm`、没有 `_SP`、`tables` 参数被忽略），**签名也统一为 `def run(_d, tables=None)`**——签名不随 schema 变化，恒常可见。
+   **修订（v0.3）**：v0.2 的第 4 条是「两参 `$lookup` 语义不变」。该形态已删除（§3.3），这条换成「无 `$lookup` 的产物不含表连接痕迹」。
+   **修订（2.3.0）**：原先是「签名随 schema 变化」（无 `$lookup` 时单参），已改为无条件两参。理由是同一份 schema 加一个 `$lookup` 就改变调用约定，会让调用方代码在升级时静默失配；统一签名后调用方永远只认一种方式，而「有没有连接」由产物内部消化。
 
 ## 2. 非目标（2.2.3 不做）
 
@@ -44,12 +45,14 @@ schema 只描述「一行输入 → 一行输出」，输入里没有第二张�
 ### 3.1 运行入口
 
 ```python
-run(data)                 # 产物不含表连接：单参，签名不变
-run(data, tables=None)    # 产物含表连接：第二个参数
+run(data)                       # 与下面两种完全等价
+run(data, tables=None)          # 产物不含表连接：tables 被忽略
+run(data, tables={'t': rows})   # 产物含表连接：第二个参数就是右表
 ```
 
-- 仅在 schema 里出现 3–7 参 `$lookup` 时，产物把签名写成 `def run(_d, tables=None)`；否则仍是 `def run(_d)`，源码逐字节不变（golden 快照守护）。
-- `tables` 形状：`{表名: dcg.Table 或 [行, ...]}`。裸行列表在 `_tm` 里被包成 `Table`，每次调用都重建索引；性能敏感场景直接传 `Table`，或先 `prepare` 一次再复用。
+- 签名**恒为** `def run(_d, tables=None)`：无论 schema 里有没有 `$lookup`，产物都发这一个签名。调用约定因此不随 schema 变化（golden 快照守护的是「无 `$lookup` 时产物不含表连接痕迹」，不是「签名退回单参」）。
+- 无 `$lookup` 的产物：不 import `dcg.table`、不出现 `_dot` / `_tm` / `_SP`，`tables` 参数**从头到尾没被读过**——`run(data)`、`run(data, None)`、`run(data, {'随便': 1})` 三种调用的返回值逐值相同。
+- `tables` 形状：`{表名: dcg.Table 或 [行, ...]}`。裸行列表在 `_tm` 里被包成 `Table`，每次调用都重建索引；性能敏感场景直接传 `Table`，或先 `prepare` 一次再复用。行列表既可以是 dict 行，也可以是 CSV 形状 `[["id","name"], [[1,"Ada"],[2,"Bob"]]]`（§3.5）。
 - 声明了连接却传 `tables=None` → `TypeError`（文案见 §7）。
 - 多出来的表忽略；同一张表可服务多处 `$lookup`（同规格共用槽位）。
 - 注入的行不被修改；返回的整行 `dict` 是浅拷贝。
@@ -131,6 +134,26 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 - `Index.aggs(k, col, kind)`：单键预聚合，`(col, kind)` 二级缓存 + 探测后的键为一级键；未命中桶时按同上口径返回。它刻意复用运行时扫描函数 `_sm` / `_ct` / `_mx` / `_mn` / `_av`，保证与 `$sum(数组)` 一类走扫描的结果逐值同口径（布尔、`null`、非数值元素、空桶都对齐）。生成码在可证等价的形态上直接发它（§4.3）。
 - `prepare` / `bind` / `_tm` 遇到未注入的表名抛 `TypeError: 表 'x' 未注入；已注入：[...]`，不甩裸 `KeyError`。
 
+**行形态（2.3.0 新增 CSV 形状）**：右表的行列表接受两种形状，判别按固定顺序、不猜。
+
+| 形状 | 写法 | `Table.columns` | 取列 |
+|---|---|---|---|
+| dict 行 | `[{"id": 1, "name": "Ada"}, {"id": 2, "name": "Bob"}]` | `None` | `row.get(col)`（旧口径，逐字未变） |
+| CSV 形状 | `[["id", "name"], [[1, "Ada"], [2, "Bob"]]]` | `("id", "name")` | 列名 → 下标 → `row[i]` |
+
+判别顺序（`dcg/table.py` 的 `_table_shape`）：
+
+1. 行序列为空 → dict 形态（0 行；没有可判别的元素）。
+2. 首元素是 `dict` → dict 形态；其余元素必须都是 `dict`，否则 `TypeError`。
+3. 首元素是 `list` / `tuple` → **只**按 CSV 形状解读，且必须同时满足：外层恰好两个元素；列标题是 `list` / `tuple` 且元素全是 `str` 且互不重复；数据行是 `list` / `tuple` 且每行也是 `list` / `tuple`（可以为空）；每个数据行的长度**等于**列数。任一条不满足就 `ValueError`，文案直接给出正确写法。
+4. 其余类型 → `TypeError`。
+
+- 歧义形态 `[[1, 2], [3, 4]]`（「两行两列的无名列数据」还是「标题 `[1, 2]` + 数据 `[3, 4]`」）**不猜**：落在第 3 条，报错并给出 `[["a","b"], [[1,2],[3,4]]]`。没有列名的数据请改用 dict 行。
+- 列数不符**不静默补** `None`：静默补齐会让 join 结果错得无声无息（文案原话「不静默补 null——那会让 join 结果错得无声无息；请自行补齐/裁齐数据行」），因此宁可报错。
+- 列名解析：CSV 形状里取一个不在列标题中的列名，等同**缺列** → `None`，与 dict 行 `row.get` 同口径（`_cell`）。整行出口（`gr` / `gar` / 区间整行）才把数组行按标题配成 dict（`dict(zip(columns, row))`），索引与探测路径始终只持有行引用。
+- 零复制：`_csv_columns` 只复制**外层容器**（`list(data)`），行对象原样保留——`t.rows[0] is 传入的那行 list` 为 `True`。这与「索引只存行引用，不复制行」是同一条性能承诺：CSV 形状不会先整表转成 dict 再建索引。
+- 形状在构造 `Table` 时一次性判定，运行期不再判别：生成码里只有槽位访问 `_T['customers'].s0`。
+
 ---
 
 ## 4. 语义
@@ -155,7 +178,7 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 | `first` | 保留首条 |
 | `all` | 桶里存列表，返回全部匹配 |
 
-索引按 `(_key_id(key), mode, strategy, hi)` 缓存在 `Table._indexes`，`index()` 幂等。`all` 与 `one` 的桶形态不同（列表 vs 单行），互不共用。
+索引按 `(kind, _key_id(key), mode, strategy, hi)` 缓存在 `Table._indexes`，`index()` / `range()` 幂等。`kind` 区分 `hash`（`hi` 恒为 `None`）与 `range`：没有这一维时，`hi is None` 的两套键同形，查 `range` 会取到 hash 索引。`find()` 按 kind 精确匹配，查不到再对 `range` 按 `(key, hi)` 兜底，手工 `t.range(key, hi)` 建的表因此仍能被 `bind()` 认出。`all` 与 `one` 的桶形态不同（列表 vs 单行），互不共用。
 
 ### 4.3 一对多与聚合
 
@@ -255,7 +278,7 @@ def run(_d, tables=None):
 | 区间 + 整行 + `all` | `_i0.pra(x)` |
 | `output.expand` | `_xp(<rows>, '<col>', <pos>)` |
 
-- 不含表连接的产物：不出现 `_dot` / `_tm`、`run` 仍是一参数、源码逐字节不变。
+- 不含表连接的产物：签名同样是 `def run(_d, tables=None):`（2.3.0 起签名与 schema 无关，`tables` 被忽略），但不出现 `_dot` / `_tm` / `_SP`，也不 `import dcg.table`；`tables` 在产物里只出现一次——就是签名上那个参数。`run(data)`、`run(data, None)`、`run(data, {'x': 1})` 三种调用结果完全相同。
 - 同规格的多处 `$lookup` 共用槽位（`_lk_slot` 以 `(table, rkeys, mode, strategy, kind, hi)` 为签名去重）。
 
 ---
@@ -420,7 +443,7 @@ def run(_d, tables=None):
 - 3–7 参形态需要 DCG ≥ 2.2.3；更早版本读到会报参数个数错误。
 - 风险：产物依赖私有名 `dcg.table._tm`。 生成码是 `from dcg.table import _tm as _dot`，`_tm` 一旦改名，所有已生成的含表连接产物立即 `ImportError`。要么把 `_tm` 转为公开别名并长期保留，要么接受「产物必须重新生成」的约定——2.2.3 采用后者，因此该名不得随意改。
 - `generate(..., cython=True)` 对含表连接的 schema：仍生成 Cython 形态，但 `$lookup` 走 runtime helper（Python 层调用），不承诺额外加速。
-- `runtime.HELPERS` 当前 98 项、`runtime.__all__` 当前 108 项；`_xp` 是 `output.expand` 的 helper。两者都是 `runtime_helper_hash` 的输入，增减会波及所有产物的校验。
+- `runtime.HELPERS` 当前 98 项、`runtime.__all__` 当前 108 项；`_xp` 是 `output.expand` 的 helper。只有 `HELPERS` 那 98 项参与 `runtime_helper_hash`（经 `runtime.SOURCE`，按键名排序流式喂进同一条 sha1）；`__all__` 比 `SOURCE` 多出的 10 个名字是常量与元数据，不进指纹。增减任一 helper 都会波及所有产物的校验。
 
 ## 10. 测试清单
 

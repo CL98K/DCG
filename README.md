@@ -61,7 +61,7 @@ print(manifest)
 实跑输出：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -71,7 +71,7 @@ def run(_d):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': 'df257bd7158bf9cd964feea8fbfe0e68a464f3b5', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e46fb29e1097676a5c62ed47244153e1101d9f740d0251d24e2247b34c0f5c2b', 'generator_version': '2.2.5.g1', 'runtime_helper_hash': '532b6e743d730bd4', 'lines': 8, 'chars': 118, 'cython': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.3.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -103,7 +103,7 @@ chars: 210
 | `generator_version` | 生成器版本 `<dcg 版本>.g1`（版本变了 ⇒ 产物语义可能变，旧产物要重生成） |
 | `runtime_helper_hash` | `dcg.runtime` helper 的指纹（产物实际跑的是运行期 helper，这个值变了就说明语义来源变了） |
 | `lines` / `chars` | 产物行数 / 字符数（报告项，不是门禁） |
-| `cython` | 恒为 `False`：`build()` 只落 `.py` 产物，没有 Cython 版本；Cython 形态只能由 `generate(cython=True)` 直接取源码。实测编译成 C 扩展无稳定加速（13 项 `cy/py` 中位数 1.02×，仅行容器负载约 1.4×；验收报告 §5.4） |
+| `cython` | 恒为 `False`：`build()` 只落 `.py` 产物，没有 Cython 版本；Cython 形态只能由 `generate(cython=True)` 直接取源码。实测编译成 C 扩展无稳定加速（13 项 `cy/py` 中位数 0.98×，仅行容器负载约 1.4×；验收报告 §5.4） |
 
 目标文件已存在且内容不同时，必须显式 `overwrite=True`，否则 `SchemaError`（防静默覆盖）。
 
@@ -204,7 +204,7 @@ run([[123,'abc']]): [[123, 'abc']]
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -251,7 +251,7 @@ schema（`SchemaError: value/const/expr 必须恰好提供一个`）。
 ```
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -279,7 +279,7 @@ run([['n1', 7, ['x','y']]]):   [[{'name': 'n1', 'age': 7}, ['x', 'y']]]
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -318,7 +318,7 @@ SchemaError: out.fields.y.expr: 裸名 'x' 不是本次 schema 声明的字段�
 同层裸名引用（正常示例）：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -357,7 +357,7 @@ SchemaError: out.fields: 字段依赖成环: a -> b -> a
 ```
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -440,7 +440,7 @@ SchemaError: out.fields.a: 未知键: ext, name
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -474,7 +474,7 @@ run: [{'i64': 7, 'i32': 3, 'f64': 3.0, 'code': 'ab', 'txt': 'AB', 'flag': True,
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -492,7 +492,7 @@ run([{'n':5}]):  [[None, 5, None]]
 `cython=True` 只给局部量加 `cdef object`（所有类型一样，语义不变）：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  cdef object _o
  cdef object R
  cdef object _c
@@ -542,7 +542,7 @@ compile_expr('`$.a.b.c.d`') -> ('py', '$.a.b.c.d', ['a.b.c.d'], (1, 1))
 
 ```python
 # dcg: DOC_DEEP
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -561,7 +561,7 @@ run([{'a': {'b': {'c': {'d': 41}}}}])   # -> [[41]]
 def _py0():
  __jx_0_t = 2
  return __jx_0_t * 3
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -580,7 +580,7 @@ expr: py{ let t = `$`; return t + 10 }
  def _py0(_p0):
   __jx_0_t = _p0
   return __jx_0_t + 10
- def run(_d):
+ def run(_d,tables=None):
   _o=[]
   _c=_o.append
   for R in _d:
@@ -668,7 +668,7 @@ print(ns["run"]([{"xs": [1, 2, 3]}]))
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  return [{'total':_sm(r['xs']),'doubled':[_ml(x,2) for x in r['xs']],'big':[x for x in r['xs'] if _gt(x,2)],'top':_mx(r['xs']),'label':_jn([_S(x) for x in r['xs']],'+')} for r in _d]
 
 run:                   [{'total': 6, 'doubled': [2, 4, 6], 'big': [3], 'top': 3, 'label': '1+2+3'}]
@@ -716,7 +716,7 @@ run:                   [[1700000000000, 0.5, [3, 2, 1]]]
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -747,7 +747,7 @@ run([{'xs':[10,20,30],'i':1}]): [[[10, 20, 30], 1, 20]]
 `shape="dict"` 的产物形状（注意尾部换了容器，行内仍是位置列表）：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -762,7 +762,7 @@ def run(_d):
 两个键是**整体数据 → 新数据**的转换钩子，每个都只求值一次，不在循环里逐行跑：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
   _d = _hb(<before>(_d))  # 1. 输入定位之后：拿到全量输入，返回的数据替换输入
   ...行循环与形状组装...
   return _ha(<after>(...))  # 2. 结果组装之后：拿到全量结果，返回的数据替换返回值
@@ -795,7 +795,7 @@ schema：
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _d=_hb((lambda D:_ix_get(D,'rows'))(_d))
  _o=[]
  _c=_o.append
@@ -837,7 +837,7 @@ def _py0(_p0):
  __jx_0_rows = _p0
  __jx_0_keep = [r for r in __jx_0_rows if r[0] > 1]
  return __jx_0_keep
-def run(_d):
+def run(_d,tables=None):
  _d=_hb((lambda D:_py0(D['rows']))(_d))
  _o=[]
  _c=_o.append
@@ -863,7 +863,7 @@ run({"rows": [[1, 0], [2, 0], [3, 0]]})   # -> [[2], [3]]
 def _py0(_p0):
  __jx_0_keep = [r for r in _p0 if r[0] > 1]
  return __jx_0_keep
-def run(_d):
+def run(_d,tables=None):
  _d=_hb((lambda D:_py0(D))(_d))
  _o=[]
  _c=_o.append
@@ -916,7 +916,7 @@ py{} 的完整语法见《DCG 接口实现细节文档》§3.8。也能直接用
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -934,7 +934,7 @@ run([[1], [2], [3]]) -> {'n': 3, 'rows': [[1], [2], [3]]}
 ```
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _d=_hb((lambda D:[r for r in D if r[0] > 1])(_d))
  _o=[]
  _c=_o.append
@@ -969,7 +969,7 @@ def _sh(q):
  raise ImportError('钩子函数不可导入: '+q)
 _hq0='mycode.prep'   # 仅演示解析形态；mycode.prep 必须返回行集合
 _h0=_sh(_hq0)
-def run(_d):
+def run(_d,tables=None):
  _d=_hb(_h0(_d))
  _o=[]
   # ...（此处为行循环与 return，形态见 §0 与 §4）
@@ -999,7 +999,7 @@ def run(_d):
 ```text
 manifest:              {'name': 't', 'schema_sha1': '...', 'artifact': 'out\\gen\\t.py', 'trace_artifact': 'out\\gen\\t.trace.py', 'cython': False}
 TRACE=[]
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1019,10 +1019,10 @@ TRACE:                 [(['A-1'], [1]), (['B-2'], [1])]
 就让产物在开头解包一层，写 `"$.a.b"` 就取 `data['a']['b']`：
 
 ```text
-input.source="$.index" 产物: def run(_d): / _d=_d['index'] / ...
+input.source="$.index" 产物: def run(_d,tables=None): / _d=_d['index'] / ...
 run({'index':[['a'],['b']]}): [['a'], ['b']]
 
-input.source="$.a.b"   产物: def run(_d): / _d=_d['a']['b'] / ...
+input.source="$.a.b"   产物: def run(_d,tables=None): / _d=_d['a']['b'] / ...
 run({'a':{'b':[['a'],['b']]}}): [['a'], ['b']]
 ```
 
@@ -1066,7 +1066,7 @@ run({'a':{'b':[['a'],['b']]}}): [['a'], ['b']]
 
 ```text
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  return [{'sku':r['sku'],'qty':r['qty'],'amount':_ml(r['qty'],r['price']),'tags':r['tags'],'item':{'sku':r['sku'],'qty':r['qty']}} for r in _d]
 
 run: [{'sku': 'A-1', 'qty': 2, 'amount': 7.0, 'tags': ['new'], 'item': {'sku': 'A-1', 'qty': 2}},
@@ -1076,7 +1076,7 @@ run: [{'sku': 'A-1', 'qty': 2, 'amount': 7.0, 'tags': ['new'], 'item': {'sku': '
 `before` 只在行循环之前插一行（`_o=[]` 之前），循环体一个字符都不动：
 
 ```text
-def run(_d):
+def run(_d,tables=None):
  _d=_hb((lambda D:[r for r in D if r['qty'] > 0])(_d))
  _o=[]
  _c=_o.append
@@ -1166,6 +1166,29 @@ print(out)
 * 整行是副本：`customer` 是 `dict` 浅拷贝，改它不会污染 `customers` 表。
 * 索引只建一次：`run()` 内部第一句就按 `specs_of()` 的规格把 `customers` 建成哈希索引；左表逐行走 `_i0.gv(...)` / `_i0.gr(...)`。
 
+#### 右表也可以是 CSV 形状
+
+右表的行列表有两种形状，2.3.0 起都收：
+
+```python
+customers = [["id", "name", "region"], [[1, "Ada", "N"], [2, "Bob", "S"]]]   # 第一个元素是列标题
+out = ns["run"](orders, tables={"customers": customers})
+print(out)
+```
+
+实跑输出（与上面 dict 行右表**逐值相同**）：
+
+```text
+[{'order_id': 10, 'amount': 120, 'customer': {'id': 1, 'name': 'Ada', 'region': 'N'}, 'region': 'N'},
+ {'order_id': 11, 'amount': 80, 'customer': {'id': 2, 'name': 'Bob', 'region': 'S'}, 'region': 'S'},
+ {'order_id': 12, 'amount': 30, 'customer': None, 'region': None}]
+```
+
+* 两种形状：dict 行 `[{"id": 1, ...}, ...]`（旧口径），或 CSV 形状 `[[列标题...], [[行...], ...]]`（外层恰好两个元素）。判别按固定顺序、**不猜**：空序列 / 首元素是 dict → dict 形态；首元素是数组 → 只按 CSV 读；其余类型报错。
+* 列名 → 下标：CSV 形状下取列是「列名查下标再 `row[i]`」。取一个不在列标题里的列名等同**缺列**，得 `None`——与 dict 行 `row.get` 同口径，也与上面的未命中口径一致。
+* 不复制行：只复制外层容器，行对象原样保留（`Table(...).rows[0] is 你传入的那行`），索引里存的也是行引用。右表一百万行时这会省掉一整份 dict 的内存。
+* 别把数据行摊平：`[["id","name"], [1,"a"], [2,"b"]]` 是错的（外层 3 个元素），会 `ValueError` 并给出正确写法；列数不符同样报错而不是静默补 `null`。完整规则与全部错误文案见 [DCG Join 能力设计.md](<DCG Join 能力设计.md>) §3.5。
+
 ### 5.2 产物长什么样
 
 ```python
@@ -1184,7 +1207,7 @@ def run(_d,tables=None):
 
 * `_SP` 是 `dcg.specs_of(schema)` 的结果，编译期固化进产物；`_tm(tables, _SP)` 按它建索引并返回 `{表名: Table}`。
 * 槽位号就是 `specs_of()` 的下标：`_i0` ↔ `_T['customers'].s0`。同规格的多处 `$lookup` 会共用一个槽位。
-* 没有 `$lookup` 的 schema 生成的 `run` 仍是单参数 `run(_d)`，源码与 2.2.2 逐字节相同——表连接是纯增量。
+* 没有 `$lookup` 的 schema 生成的 `run` 也是同一个签名 `def run(_d,tables=None):`——签名不随 schema 变化。此时 `tables` 被忽略：产物里不出现 `_SP`、不出现 `_dot` / `_tm`、也不 import `dcg.table`，所以 `run(data)`、`run(data, None)`、`run(data, {'x': 1})` 三者结果完全相同。表连接是纯增量。
 * `tables=` 缺失或表名写错会在 `run()` 第一行报错，错误信息里列出实际注入了哪些表。
 
 ### 5.3 常用形态速查
@@ -1270,7 +1293,7 @@ python -X utf8 evidence/join_bench.py --ci --full --json join-bench.json   # 含
 | `py{}` 多语句块 | ✅ 支持：语句序列定稿为 `run()` 之外的辅助函数；块内只读原始行、不参与字段依赖图 | DCG 接口实现细节文档 §3.8、`JSONata 语法.md` §15 |
 | 运行期切换 shape | ❌ 不支持，要为不同形态分别 build 两个产物 | `output.shape` 编译期决定产物结构 |
 | 数组元素重建 | ❌ schema 里不逐元素重建数组：列表由 `value`/`expr` 直接给出（§2.5） | 无额外声明键 |
-| 类型化列输入（Cython） | 可选第二产物，不是默认；实测无稳定加速（13 项中位数 1.02×，见验收报告 §5.4） | `cython=True` 产物只多 `cdef object` 行，编译后只有「每行保留行容器再结构化输出」一类负载约 1.4× |
+| 类型化列输入（Cython） | 可选第二产物，不是默认；实测无稳定加速（13 项中位数 0.98×，见验收报告 §5.4） | `cython=True` 产物只多 `cdef object` 行，编译后只有「每行保留行容器再结构化输出」一类负载约 1.4× |
 | 异构整篇文档（多段混排） | ❌ 一个 schema 只发一个行列表；要靠「多产物 + 一层组装」（单组列表文档可用 `out.fields.<组>` 写成 `type:"list"` + `fields` 表达） | 无顶层声明键可表达 |
 | 非确定函数结果 | ⚠️ 每次运行不同（产物字节可复现）；证据需注入固定时钟/随机源 | `rt.CLOCK` / `rt.RANDOM` |
 | `$eval` / 语法构造 | ❌ 永久拒绝，不降级（§3.4） | `Unsupported`，带位置的显式报错 |
@@ -1286,7 +1309,8 @@ python -X utf8 evidence/join_bench.py --ci --full --json join-bench.json   # 含
 ```python
 dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
                 "compile_expr", "Unsupported", "Registry",
-                "Table", "prepare", "bind", "specs_of"]      # 恰好 12 个
+                "Table", "prepare", "bind", "specs_of",
+                "__version__"]      # 13 个（12 个契约符号 + __version__）
 ```
 
 | 符号 | 签名 / 说明 |
@@ -1299,8 +1323,8 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 | `compile_expr(src, *, loc_base=(1,1), registry=None)` | JSONata/反引号 → IR（纯函数） |
 | `Unsupported` | 拒编译异常，`str()` 形如 `第 12 列: $sum 不可逐行编译（…）` |
 | `Registry` | `fn(name, callable)` / `get(name)`，名字必须形如 `$myfn`；另有 `unregister` / `qualname` / `names` / `in` / `[]` / `len()`，共 8 个成员，完整说明见 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) 的 `Registry` 一节 |
-| `Table(rows, *, keep_rows=False)` | 表连接右表的运行期对象：`.index(key, mode, strategy)` / `.range(key, hi)` / `.release()`；一般不用直接调，见 [§5](#5-表连接lookup) |
-| `prepare(specs, tables, *, release=True)` | 按 `specs_of()` 的规格一次建好索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}` |
+| `Table(rows, keep_rows=True)` | 表连接右表的运行期对象：`.index(key, mode='strict', strategy='one')` / `.range(key, hi, mode='strict', strategy='one')`（`hi` 必填，上界开放传 `None`）/ `.release()`；一般不用直接调，见 [§5](#5-表连接lookup) |
+| `prepare(specs, tables, release=True)` | 按 `specs_of()` 的规格一次建好索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}` |
 | `bind(specs, tables)` | 只校验 + 绑表，不建索引（索引已建好时用） |
 | `specs_of(schema, *, registry=None)` | schema 需要建索引的右表规格列表（按 `$lookup` 出现顺序，下标即槽位号） |
 
@@ -1312,7 +1336,7 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 
 ```text
 dcg/                       引擎（零第三方依赖）
-│  ├─ __init__.py             公开面恰好 12 个符号（见上表）
+│  ├─ __init__.py             公开面 13 个符号 = 12 个契约符号 + __version__（见上表）
 │  ├─ schema.py               validate / 规范化 / SchemaError
 │  ├─ ir.py                   冻结的 IR 节点常量
 │  ├─ codegen.py              schema → Python 源码（核心）
@@ -1360,6 +1384,8 @@ from dcg.runtime import *      # 产物第一行
 | 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（无 C 编译器时 16 PASS / 0 FAIL / 1 SKIP，不阻塞） |
 | 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
 
+上表的性能数值只取自 GitHub Actions 的 `benchmark` workflow（`.github/workflows/benchmark.yml`，`ubuntu-latest` / Python 3.13）：CI 跑次产出 `perf_protocol_ci.json`（artifact `dcg-benchmark-<run_id>`），文档与 `evidence/perf_protocol.json` 只采用这类跑次，并写明 `run_id` 与 UTC `generated_at`；本机跑 `evidence/bench_run.py` 仅作开发自查（`provenance.source` = `local-provisional` 即表示尚未换成 CI 数值）。口径与本机噪声底见 [evidence/perf_methodology.md](<evidence/perf_methodology.md>) §5。
+
 仍存在的边界见 §6 的完整清单（那里逐条给出现状与证据），本节不再复述。
 
 发现新边界的流程：先按 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) 判断是否属于设计边界，再登记，不静默调和。
@@ -1388,7 +1414,7 @@ from dcg.runtime import *      # 产物第一行
 
 ```python
 # dcg: DOC_IN0
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1404,7 +1430,7 @@ run([[1], [2]])   # -> [[1], [2]]；没有 input.source 时连 _d= 那行都不�
 
 ```python
 # dcg: DOC_IN1
-def run(_d):
+def run(_d,tables=None):
  _d=_d['index']
  _o=[]
  _c=_o.append
@@ -1421,7 +1447,7 @@ run({"index": [[1], [2]]})   # -> [[1], [2]]
 
 ```python
 # dcg: DOC_IN2
-def run(_d):
+def run(_d,tables=None):
  _d=_d['data'][0]['rows']
  _o=[]
  _c=_o.append
@@ -1438,7 +1464,7 @@ run({"data": [{"rows": [[1], [2]]}]})   # -> [[1], [2]]；产物里是 [0] 不�
 
 ```python
 # dcg: DOC_IN3
-def run(_d):
+def run(_d,tables=None):
  _d=_d['x y']['k']
  _o=[]
  _c=_o.append
@@ -1460,7 +1486,7 @@ run({"x y": {"k": [[1], [2]]}})   # -> [[1], [2]]；引号段写在 source 里�
 
 ```python
 # dcg: DOC_SHAPE_ROWS
-def run(_d):
+def run(_d,tables=None):
  return [{'sku':r['sku'],'n':r['n']} for r in _d]
 ```
 
@@ -1490,7 +1516,7 @@ def run(_d):
 # dcg: DOC_BEFORE_PATH
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _hb=_g['_hb']
  _ix_get=_g['_ix_get']
  _d=_hb((lambda D:_ix_get(D,'rows'))(_d))
@@ -1511,7 +1537,7 @@ run({"rows": [{"n": 1}, {"n": 2}]})   # -> [[1], [2]]
 # dcg: DOC_BEFORE_SORT
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _gt=_g['_gt']
  _hb=_g['_hb']
  _so=_g['_so']
@@ -1535,7 +1561,7 @@ run([3, 1, 2])   # -> [[1], [2], [3]]
 # dcg: DOC_BEFORE_PY
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _hb=_g['_hb']
  _d=_hb((lambda D:[r for r in D if r['n'] > 1])(_d))
  _o=[]
@@ -1560,7 +1586,7 @@ def _py0(_p0):
  __jx_0_rows = [r for r in _p0 if r[0] > 1]
  return __jx_0_rows
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _hb=_g['_hb']
  _d=_hb((lambda D:_py0(D['rows']))(_d))
  _o=[]
@@ -1581,7 +1607,7 @@ def _py0(_p0):
  __jx_0_rows = [r for r in _p0 if r[0] > 1]
  return __jx_0_rows
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _hb=_g['_hb']
  _d=_hb((lambda D:_py0(D))(_d))
  _o=[]
@@ -1605,7 +1631,7 @@ def run(_d):
 # dcg: DOC_AFTER_OBJ
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ct=_g['_ct']
  _ha=_g['_ha']
  _ob=_g['_ob']
@@ -1628,7 +1654,7 @@ run({"rows": [{"n": 1}, {"n": 2}]})   # -> {'n': 2, 'rows': [[1], [2]]}
 from dcg.runtime import *
 import json
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ha=_g['_ha']
  _o=[]
  _c=_o.append
@@ -1648,7 +1674,7 @@ def _py0(_p0):
  __jx_0_col = [r[0] * 100 for r in _p0]
  return __jx_0_col
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ha=_g['_ha']
  _o=[]
  _c=_o.append
@@ -1669,7 +1695,7 @@ run([{"n": 1}, {"n": 2}])   # -> [100, 200]
 # dcg: DOC_AFTER_DICT
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ct=_g['_ct']
  _ha=_g['_ha']
  _ix_get=_g['_ix_get']
@@ -1691,7 +1717,7 @@ run({"batch": {"rows": [[3, 30], [1, 10], [2, 20]]}})
 # dcg: DOC_BEFORE_AFTER
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ct=_g['_ct']
  _ha=_g['_ha']
  _hb=_g['_hb']
@@ -1714,7 +1740,7 @@ run([[1, 0], [2, 0], [3, 0]])   # -> {'n': 2}
 
 ```python
 # dcg: DOC_TRACE
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1752,7 +1778,7 @@ manifest 里会多出 `trace_artifact`：
 
 ```python
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1772,7 +1798,7 @@ run([{"qty": 2, "price": 3.5}])   # -> [[2, 7.0, True, '2-item']]
 ```python
 # dcg: DOC_OPTIONAL
 from dcg.runtime import *
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1815,7 +1841,7 @@ run([{"a": 1}, {}])   # -> [[1], [None]]
 
 ```python
 # dcg: DOC_AGG_PLAIN
-def run(_d):
+def run(_d,tables=None):
  return {'sku':[r['sku'] for r in _d],'item':[{'s':r['sku'],'n':r['n']} for r in _d]}
 ```
 
@@ -1836,7 +1862,7 @@ run([{"sku": "A", "n": 1}, {"sku": "B", "n": 2}])
 
 ```python
 # dcg: DOC_AGG_ON
-def run(_d):
+def run(_d,tables=None):
  return {'sku':[r['sku'] for r in _d],'stat':{'n':[r['n'] for r in _d]}}
 ```
 
@@ -1854,11 +1880,11 @@ def run(_d):
 
 ### A.9 `generate()` 的两个关键字参数
 
-`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 1.02×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。两者签名见 §7.1。
+`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 0.98×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。两者签名见 §7.1。
 
 ```python
 # dcg: DOC_CYTHON
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -1870,7 +1896,7 @@ def run(_d):
 # dcg: DOC_INLINE_OPT_OFF
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  is_u=_g['is_u']
  _o=[]
  _c=_o.append
@@ -1911,7 +1937,7 @@ name 不合法                       -> name: 必须是 [A-Za-z_][A-Za-z0-9_]*�
 # dcg: DOC_ALL5
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ct=_g['_ct']
  _gt=_g['_gt']
  _ha=_g['_ha']
@@ -1938,7 +1964,7 @@ run({"batch": {"rows": [[3, 30], [1, 10], [2, 20]]}})
 # dcg: DOC_COMBO2
 from dcg.runtime import *
 _g=globals()
-def run(_d):
+def run(_d,tables=None):
  _ct=_g['_ct']
  _ha=_g['_ha']
  _hb=_g['_hb']

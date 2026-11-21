@@ -184,9 +184,17 @@ def _live_code(src):
 class TestZeroRedundancy:
     """CONTRACT 九条形态规则 + CAP/M0 形态 —— 逐条断言（字符预算已取消）。
 
-    门禁 `evidence/accept.py::g_zero_redundancy` 只判其中结构上可判的子集
-    （规则 1 的朴素 `R[N]` 形态 / 2 / 5）；规则 3、6、7、8、9 在这里，
-    其中规则 6（`compile()` 恰好一次）只有下面的 compile spy 能证。
+    **判据真源是 `tests/codegen_rules.py`**（九个分析器 rule1..rule9，编号以该模块
+    `CHECKS` 为准）。下面每个 `test_ruleN_*` 先调 `CR.ruleN(...)` 断言其 `ok`，再附
+    旧门禁独有的加固断言（分析器判不到的那几条：`buffer` 命名、`int(`/`float(`
+    转换、顶层 try、逐局部 `cdef object`、两次 generate 逐字节相同、守卫总数对账）。
+    `evidence/accept.py::g_zero_redundancy` 与 `tests/test_e2e_flight.py` 也同样只
+    调用该模块，不再自带第二份正则。
+
+    分析器覆盖不到的只有两条，仍由本文件独守：
+    * 规则 4（无冗余类型转换）—— `int(`/`float(` 的文本断言在
+      `test_rule6_no_runtime_coercion_or_dispatch` 里；
+    * 规则 6（`compile()` 恰好一次、无空桩）—— 只有下面的 compile spy 能证。
     """
 
     BASES = (("V2_CAP", CAP), ("V2_SCHEMA", M0), ("V2_M0", M0))
@@ -215,9 +223,17 @@ class TestZeroRedundancy:
         print("CHAR_REPORT: " + ", ".join(report))
 
     def test_rule1_row_prefix_hoisted_once(self):
-        """① 行首同一前缀只取一次（`R[5]['a']` 不得出现两遍）。"""
+        """规则 1 —— 判据真源 `tests/codegen_rules.py::rule1_global_rowhead_unpack`。
+
+        `R[5]['a']` 不得出现两遍（同一前缀只取一次）。分析器按**链前缀**计数、
+        基名覆盖 `r/row/data/R/DATA`；下面的本地逐前缀复核是旧门禁的加固断言
+        （只覆盖 `R` 基名），保留不删、也不作为判据真源。
+        """
         for label, sch, cap in self._schemas():
-            live = _live_code(dcg.generate(sch))
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule1_global_rowhead_unpack(src, sch)
+            assert ok, f"{label}: rule1 判红 —— {detail} | {obs}\n{src}"
+            live = _live_code(src)
             prefixes = []
             for chain in re.finditer(r"R((?:\[[^\[\]]*\])+)", live):
                 parts = re.findall(r"\[[^\[\]]*\]", chain.group(1))
@@ -227,58 +243,95 @@ class TestZeroRedundancy:
             assert not dupes, f"{label}: 行前缀重复取值 {sorted(dupes)}"
 
     def test_rule2_no_identity_or_return_only_temporaries(self):
+        """规则 2 —— 真源 `rule2_no_identity_statements`：零 `x = x`、零 `x = None`。"""
         for label, sch, cap in self._schemas():
-            live = _live_code(dcg.generate(sch))
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule2_no_identity_statements(src, sch)
+            assert ok, f"{label}: rule2 判红 —— {detail} | {obs}\n{src}"
+            live = _live_code(src)
             assert not re.search(r"^\s*(\w+)\s*=\s*\1\s*$", live, re.M), \
                 f"{label}: 恒等赋值 x = x"
             assert not re.search(r"^\s*\w+\s*=\s*None\s*$", live, re.M), \
                 f"{label}: `x = None` 空桩/中转"
 
     def test_rule3_no_passthrough_buffer(self):
-        """③ 不得有 buffer 中转；唯一豁免是 `_c=_o.append` 方法绑定。
+        """规则 2 后半（零中转）—— 真源 `rule3_no_passthrough_buffer`。
 
+        不得有 buffer 中转；唯一豁免是 `_c=_o.append` 方法绑定。
         原文禁「append 别名」，本意是禁**多余中转 buffer**
         （`_buf={'doc':[]}; _doc=_buf['doc']` 这类）。把**唯一的容器方法**
         `_o.append` 提到循环外只绑定一次不是中转，而是 method hoisting，
         "append = doc.append" 必须绑定。
-        因此这里逐行判定：允许形如 `_c=_o.append` 的**方法**绑定，
-        其余任何 `x = y.append` / buffer 命名仍然硬禁。
+        分析器按「本源码里字面量构造的局部容器」判定输出路径中转；这里追加的
+        `buffer` 命名检查与 `_c` 绑定/调用复核是旧门禁的加固断言。
         """
         for label, sch, cap in self._schemas():
-            live = _live_code(dcg.generate(sch))
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule3_no_passthrough_buffer(src, sch)
+            assert ok, f"{label}: rule3 判红 —— {detail} | {obs}\n{src}"
+            live = _live_code(src)
             assert "buffer" not in live, f"{label}: 出现 buffer 命名"
             for m in re.finditer(r"^\s*(\w+)\s*=\s*(\w+)\.append\s*$", live, re.M):
                 lhs, rhs = m.group(1), m.group(2)
                 assert rhs == "_o", \
-                    f"{label}: `{lhs}={rhs}.append` 别名（§4.2 规则 3 明禁，"
+                    f"{label}: `{lhs}={rhs}.append` 别名（§4.2 规则 2 明禁）"
                 assert lhs == "_c", \
-                    f"{label}: 方法绑定必须叫 `_c`（§4.2 规则 3 豁免条款），" \
+                    f"{label}: 方法绑定必须叫 `_c`（§4.2 规则 2 豁免条款），" \
                     f"实际是 `{lhs}`"
                 assert live.count(f"{lhs}(") >= 1, \
                     f"{label}: 绑定了 `{lhs}` 却没有调用，是纯中转"
 
     def test_rule4_output_shape_fixed_at_compile_time(self):
-        """⑤ 形状编译期定型：活代码里不得出现运行期形状分支。"""
+        """规则 3 —— 真源 `rule4_output_shape_fixed`：形状编译期定型。
+
+        分析器禁 itertools/chain(/.items()/tuple(doc.items)/OrderedDict，并在
+        `shape=="list"` 时要求选出 list 构造与 return；这里追加的 `shape` 命名与
+        `isinstance(` 检查是旧门禁的加固断言（运行期形状/类型分支）。
+        """
         for label, sch, cap in self._schemas():
-            live = _live_code(dcg.generate(sch))
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule4_output_shape_fixed(src, sch)
+            assert ok, f"{label}: rule4 判红 —— {detail} | {obs}\n{src}"
+            live = _live_code(src)
             for bad in ("shape", "itertools", "chain(", ".items()", "isinstance("):
                 assert bad not in live, f"{label}: 活代码含运行期形状判断 `{bad}`"
 
     def test_rule5_no_per_row_try(self):
+        """实现侧形态约束（§4.2 九条里无编号）—— 真源 `rule5_no_rowlevel_try`。
+
+        行级 try/except 必须移出循环。分析器只判「缩进深于最小 for 的 try」；
+        旧门禁更严（任何行都不得以 `try` 开头），两者并存。
+        """
         for label, sch, cap in self._schemas():
-            for ln in _live_code(dcg.generate(sch)).splitlines():
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule5_no_rowlevel_try(src, sch)
+            assert ok, f"{label}: rule5 判红 —— {detail} | {obs}\n{src}"
+            for ln in _live_code(src).splitlines():
                 assert not ln.startswith("try"), f"{label}: 行级 try/except"
 
     def test_rule6_no_runtime_coercion_or_dispatch(self):
-        """④/：`type` 是声明不是转换 —— 不得凭空转换或 isinstance 分派。"""
+        """真源 `rule6_no_isinstance_dispatch`（§4.2 规则 5）+ 本地加固的规则 4。
+
+        分析器判 isinstance / dict-of-lambda / 运行期 type() 比较（§4.2 规则 5
+        「无 isinstance 分派链」）；`int(` / `float(` 是旧门禁的加固断言（§4.2
+        规则 4「type 是声明不是转换」），分析器判不到，保留不删。
+        """
         for label, sch, cap in self._schemas():
             src = dcg.generate(sch)
+            ok, detail, obs = CR.rule6_no_isinstance_dispatch(src, sch)
+            assert ok, f"{label}: rule6 判红 —— {detail} | {obs}\n{src}"
             assert "isinstance(" not in src, f"{label}: isinstance 分派链"
             assert "int(" not in src and "float(" not in src, \
-                f"{label}: 凭空类型转换（type 是声明，§4.2 规则 6）"
+                f"{label}: 凭空类型转换（type 是声明，§4.2 规则 4）"
 
     def test_rule7_guard_count_equals_optional_fields(self):
-        guard = re.compile(r"\bis\s+not\s+(?:_U|UNDEF)\b|\bis\s+_U\b")
+        """规则 7 —— 真源 `rule7_optional_guard_only`（字段级判定）+ 全局计数对账。
+
+        分析器把 undefined 守卫映射到被守卫的**字段**（避免算术 helper 内部的
+        `is _U` 预检喂饱计数）；这里追加的 `n_guard == n_opt` 全局计数是旧门禁的
+        加固断言：产物里守卫总数仍须恰好等于 schema 的 optional 字段数。
+        """
+        guard = CR.UNDEF_GUARD
 
         def n_optional(node):
             if isinstance(node, dict):
@@ -289,21 +342,38 @@ class TestZeroRedundancy:
             return 0
 
         for label, sch, cap in self._schemas():
-            n_opt, n_guard = n_optional(sch), len(guard.findall(dcg.generate(sch)))
+            src = dcg.generate(sch)
+            ok, detail, obs = CR.rule7_optional_guard_only(src, sch)
+            assert ok, f"{label}: rule7 判红 —— {detail} | {obs}\n{src}"
+            n_opt, n_guard = n_optional(sch), len(guard.findall(src))
             assert n_guard == n_opt, (
                 f"{label}: undefined 守卫 {n_guard} 处，optional 字段 {n_opt} 个"
                 f"（§4.2 规则 7：只有 optional 才付 undefined 语义的钱）")
 
     def test_rule8_deterministic_and_reproducible(self):
+        """规则 8 —— 真源 `rule8_deterministic_names`（无 random / 无随机长后缀）。
+
+        同 schema 两次 `generate()` 逐字节相同是产物可复现性的加固断言（分析器
+        只看单份源码，判不出可复现性），保留不删。
+        """
         for label, sch, cap in self._schemas():
             a, b = dcg.generate(sch), dcg.generate(sch)
+            ok, detail, obs = CR.rule8_deterministic_names(a, sch)
+            assert ok, f"{label}: rule8 判红 —— {detail} | {obs}\n{a}"
             assert a == b, f"{label}: 两次 generate 字节不同"
             assert "random" not in a, f"{label}: 产物含 random"
             assert not re.search(r"_[a-z]{8,}", a), f"{label}: 随机/长后缀命名"
 
     def test_rule9_cython_declares_every_local(self):
+        """规则 9 —— 真源 `rule9_cython_same_semantics(py, cy, schema)`。
+
+        分析器判「cython 产物有 cdef」；「每个局部都有对应 `cdef object`」是旧门禁
+        的加固断言（分析器不展开逐局部对应），保留不删。
+        """
         for label, sch, cap in self._schemas():
             py, cy = dcg.generate(sch), dcg.generate(sch, cython=True)
+            ok, detail, obs = CR.rule9_cython_same_semantics(py, cy, sch)
+            assert ok, f"{label}: rule9 判红 —— {detail} | {obs}\n{cy}"
             assert "cdef" in cy, f"{label}: cython 产物无 cdef"
             # 参数是 `_d`（不是局部）；其余每个局部都必须有 cdef 声明
             locals_ = set(re.findall(r"^\s*(\w+)\s*=", py, re.M)) - {"_d"}

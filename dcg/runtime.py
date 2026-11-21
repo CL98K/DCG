@@ -1349,7 +1349,7 @@ def _fnm(v, picture, options=UNDEF):
     if hit is False:
         return UNDEF
     props, fam, cached_vars, rust_ok = hit
-    if _ACC is not None and rust_ok:
+    if _ACC is not None and _HAS_FNM and rust_ok:
         # 双活：实测 3.77×/3.68×。必须等 picture 解析完、确认落在
         r = _ACC.fnm(v, picture, options)
         if r is not None:
@@ -1493,7 +1493,7 @@ def _mn(a):
         if a is UNDEF:
             return UNDEF
         a = (a,)
-    if _ACC is not None and len(a) >= 24:
+    if _ACC is not None and _HAS_MN and len(a) >= 24:
         # 双活：元素全是精确 int 时 Rust 的结果与下面的循环逐值相同；否则
         r = _ACC.mn(a)
         if r is not None:
@@ -1520,7 +1520,7 @@ def _mx(a):
         if a is UNDEF:
             return UNDEF
         a = (a,)
-    if _ACC is not None and len(a) >= 24:
+    if _ACC is not None and _HAS_MX and len(a) >= 24:
         # 双活，理由同 `_mn`
         r = _ACC.mx(a)
         if r is not None:
@@ -1547,7 +1547,7 @@ def _av(a):
         if a is UNDEF:
             return UNDEF
         a = (a,)
-    if _ACC is not None and len(a) >= 24:
+    if _ACC is not None and _HAS_AV and len(a) >= 24:
         # 双活：`_ACC.av` 只在元素全是精确 int 且和不超过 2^53 时给值。
         r = _ACC.av(a)
         if r is not None:
@@ -1734,7 +1734,7 @@ def _ds(a):
     c = type(a)
     if c is not list and c is not tuple:
         return UNDEF if a is UNDEF else a
-    if _ACC is not None and len(a) >= 8:
+    if _ACC is not None and _HAS_DS and len(a) >= 8:
         # 双活：全是精确 int 时 Rust 的 HashSet 去重与下面的快路径逐值相同
         r = _ACC.ds(a)
         if r is not None:
@@ -2154,7 +2154,7 @@ def _df(v, d):
 # ---------------------------------------------- JSONata 2.2.2 新增（A 类）
 def _eu(v):
     """`$encodeUrl`：保留 RFC3986 保留字符与 `-._~`，其余百分号编码（2.2.2 新增）。"""
-    if _ACC is not None and type(v) is str:
+    if _ACC is not None and _HAS_EU and type(v) is str:
         # 双活：Rust 侧纯 ASCII 状态机，实测 4.34×/7.51×；非 str 落回下面。
         r = _ACC.eu(v)
         if r is not None:
@@ -2174,7 +2174,7 @@ def _du(v):
     """`$decodeUrl`：只解**非**保留字符的转义，保留字符原样留 `%XX`（2.2.2 新增）。"""
     if type(v) is not str:
         return UNDEF
-    if _ACC is not None:
+    if _ACC is not None and _HAS_DU:
         # 双活：实测 3.25×/29.3×（纯 ASCII 状态机，无回退）。
         r = _ACC.du(v)
         if r is not None:
@@ -2219,7 +2219,7 @@ def _zp(*arrays):
             cols.append(a)
         else:
             return UNDEF
-    if (_ACC is not None and len(cols) == _ZP_COLS
+    if (_ACC is not None and _HAS_ZP and len(cols) == _ZP_COLS
             and min(len(c) for c in cols) >= _ZP_MIN):
         r = _ACC.zp(*arrays)
         if r is not None:
@@ -2241,13 +2241,13 @@ def _cl(v):
     """`$clone(v)`：深拷贝对象/数组；顶层标量按官方语义拒绝（2.2.2 新增）。
     """
     if type(v) is dict:
-        if _ACC is not None and len(v) >= _CL_MIN_DICT:
+        if _ACC is not None and _HAS_CL and len(v) >= _CL_MIN_DICT:
             r = _ACC.cl(v)
             if r is not None:
                 return r
         return _deep(v)
     if type(v) is list or type(v) is tuple:
-        if _ACC is not None and len(v) >= _CL_MIN_SEQ:
+        if _ACC is not None and _HAS_CL and len(v) >= _CL_MIN_SEQ:
             r = _ACC.cl(v)
             if r is not None:
                 return r
@@ -2736,7 +2736,7 @@ def _fms(ms, picture=UNDEF):
     """`$fromMillis(ms[, picture])`：2.2.2 的 ISO8601 默认与 picture 分量语义。"""
     if type(ms) is bool or not _num(ms):
         return UNDEF
-    if _ACC is not None and (picture is UNDEF or picture is None):
+    if _ACC is not None and _HAS_FMS and (picture is UNDEF or picture is None):
         # 双活：实测 7.41×/3.16×，只覆盖默认 ISO8601 形态。picture 一律走下面的
         r = _ACC.fms(ms)
         if r is not None:
@@ -2779,7 +2779,7 @@ def _tms(v):
     """`$toMillis(str)`：ISO8601 -> 毫秒；小数秒超过 3 位截断（2.2.2 新增）。"""
     if type(v) is not str:
         return UNDEF
-    if _ACC is not None:
+    if _ACC is not None and _HAS_TMS:
         # 双活：实测 7.59×/7.12×（纯整数历法计算）。
         r = _ACC.tms(v)
         if r is not None:
@@ -2938,7 +2938,7 @@ def _fgi(v, picture):
     if type(v) is bool or not _num(v) or type(picture) is not str or not picture:
         return UNDEF
     # 门控只开给十进制掩码图样（判据见 `_FGI_ALPHA`）：字母/英文单词图样
-    if _ACC is not None and picture not in _FGI_ALPHA and "." not in picture:
+    if _ACC is not None and _HAS_FGI and picture not in _FGI_ALPHA and "." not in picture:
         r = _ACC.fgi(v, picture)
         if r is not None:
             return r
@@ -2982,7 +2982,7 @@ def _pgi(v, picture):
     """`$parseInteger(str, picture)`：十进制/字母/罗马/单词（2.2.2 子集）。"""
     if type(v) is not str or type(picture) is not str or not picture:
         return UNDEF
-    if _ACC is not None:
+    if _ACC is not None and _HAS_PGI:
         # 双活。实测（20000 次/例，min of 7）：合法十进制图样 2.15–3.37×，
         # 加权「80% 合法 / 20% 异常」为 2.30×，最坏的 50/50 仍有 1.33×。
         # 只有非法图样（`.`、首尾逗号）、全 `#`、字母图样和超 i64 位数会输

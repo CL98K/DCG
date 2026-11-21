@@ -299,12 +299,21 @@ def main(argv=None):
               % (name, r["n"], r["dcg_us"], r["hand_us"], r["ratio"],
                  " ".join("%.2f" % x for x in r["ratios"]), flag))
 
+    ci = os.environ.get("GITHUB_ACTIONS") == "true"
     payload = {
         "protocol": {"rows": args.rows, "runs": P.RUNS,
                      "repeats": P.REPEATS,
                      "stat": "每项 5 遍 trimmed_mean(去最大最小)；整组连跑 3 次，取 3 个比值的中位数",
                      "note": P.METHOD_NOTE},
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "provenance": {
+            "source": "ci" if ci else "local-provisional",
+            "run_id": os.environ.get("GITHUB_RUN_ID") or None,
+            "workflow": os.environ.get("GITHUB_WORKFLOW") or None,
+            "runner": os.environ.get("RUNNER_NAME") or None,
+            "os": os.environ.get("RUNNER_OS") or None,
+            "note": "" if ci else "本机预跑，仅作开发自查；文档正文只认 CI 跑次的数值",
+        },
         "python": sys.version.split()[0],
         "rows": results,
     }

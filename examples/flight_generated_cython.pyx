@@ -1,4 +1,4 @@
-def run(_d):
+def run(_d,tables=None):
  cdef object _o
  cdef object R
  cdef object _c

@@ -1,4 +1,4 @@
-"""沙箱环境探测 + 环境性跳过 —— 只兜住**环境限制**造成的失败，不改被测行为。
+"""沙箱环境探测 + teardown 容错 —— 只兜住**环境限制**造成的失败，不改被测行为。
 
 ## 为什么需要这个文件
 
@@ -11,22 +11,24 @@ DSH 的文件沙箱（Windows，workspace-write）会剥掉 `tempfile.mkdtemp` �
 | `TemporaryDirectory.__exit__` 抛 PermissionError → 用例 FAILED（断言早已通过） | teardown `shutil.rmtree` → `os.chmod` 被拒 |
 | 汇总行消失 | `sessionfinish` 里 `_pytest.tmpdir.cleanup_dead_symlinks` 扫描 basetemp 被拒 |
 
-这三类都**不是代码缺陷**。所以这里做两件事，且都只在探测到沙箱限制时生效：
+这三类都**不是代码缺陷**。所以这里做两件事：
 
-1. **`pytest_collection_modifyitems`**：给"必须有可列举的临时目录"的用例打上
-   `skip`，理由写明是环境限制。判定是**运行时探测**，不是猜路径。
-2. **teardown 容错**：`TemporaryDirectory.cleanup` 清理失败时吞掉
+1. **运行时探测**：`_probe_tmpdir()` 新建一个临时子目录，实测能否列举/写读，
+   结果记忆化（全进程只探一次）。判定是**实测**，不猜路径，也不看环境变量。
+2. **teardown 容错**（只在探测到受限时生效）：把 `cleanup_dead_symlinks` 换成
+   noop（否则汇总行消失），让 `TemporaryDirectory.cleanup` 吞掉
    `PermissionError`/`OSError`（断言已经跑完了，清理失败不该记成用例失败）。
 
-正常机器上（临时目录可读可写可列）探测结果为"不受限"，本文件**完全不介入**：
-既不 skip 任何用例，也不改任何清理行为。
+本文件**不跳过任何用例**：谁被跳过由用例自身与 `tests/test_sync_contract.py`
+的跳过登记表决定，这里没有、也不该有一份"环境性跳过"名单。正常机器上
+（临时目录可读可写可列）探测结果为"不受限"，补偿部分一个字节都不改。
 
 ## 环境变量
 
-* `DCG_SANDBOX_COMPAT=1` —— 强制开启补偿（调试用）
-* `DCG_SANDBOX_COMPAT=0` —— 强制关闭（想在沙箱里看到真实的红）
+* `DCG_SANDBOX_COMPAT=0` —— 强制关闭补偿（调试用：想在沙箱里看到真实的红）。
+* 其余取值一律按实测结果走：这里没有"强制开启"的开关，探测说了算。
 
-## `build_dir` 夹具：为什么后来又不需要跳过这 5 条了
+## `build_dir` 夹具：为什么 build 类用例不再用 `tmp_path`
 
 原先有 5 条 build 类用例在 `tmp_path` 里生成产物后用 `rglob` 搜回来，沙箱剥掉
 列举权限就只能跳过，于是 skipped 数随环境漂成 8/9/13/14，`验收报告.md` 被迫
@@ -37,7 +39,7 @@ DSH 的文件沙箱（Windows，workspace-write）会剥掉 `tempfile.mkdtemp` �
 `os.makedirs` + `open(..., "w")`，自己不列举任何目录。所以这 5 条改成用
 `build_dir`（项目内 `_tmp/build/<用例名>`，`.gitignore` 已忽略 `_tmp/`）并
 **按已知路径直接访问**产物，不再需要 `rglob`/`listdir`，对"临时目录能不能
-列举"完全免疫。`_NEEDS_LISTABLE_TMPDIR` 因此清空，跳过机制原样保留。
+列举"完全免疫 —— 所以也不再需要为它们准备一份"环境性跳过"名单。
 """
 from __future__ import annotations
 
@@ -47,18 +49,7 @@ import tempfile
 
 import pytest
 
-_MARKER = "dcg_sandbox_unavailable"
 _FORCED = os.environ.get("DCG_SANDBOX_COMPAT", "").strip().lower()
-
-#: 这些用例要求"在临时目录里建文件、再列举/搜索回来"。沙箱剥掉列举权限后，
-#: 它们**必然**失败于 PermissionError，与实现无关。
-#:
-#: **目前为空**：原来那 5 条已改用下面的 `build_dir` 夹具 + 按已知产物路径
-#: 访问（`<out_dir>/gen/<name>.py` 由 `dcg/codegen.py::build` 确定），
-#: 不再依赖目录列举，所以 skipped 数不再随环境漂移。
-#: 集合与 `pytest_collection_modifyitems` 的机制保留，将来真有环境性跳过时
-#: 往这里加 nodeid 即可。
-_NEEDS_LISTABLE_TMPDIR: tuple = ()
 
 
 #: `build_dir` 的落脚点：项目内目录，路径可预测、不需要列举。
@@ -134,8 +125,6 @@ def _reason() -> str | None:
 
 
 def pytest_configure(config):
-    if _FORCED in ("1", "true", "yes", "on") and _reason() is None:
-        config.dcg_sandbox_forced = True
     # 清理容错：只有探测到受限时才生效，正常机器上一个字节都不改
     if _reason() is None:
         return
@@ -162,27 +151,6 @@ def pytest_configure(config):
     tempfile.TemporaryDirectory.cleanup = _tolerant_cleanup
 
 
-def pytest_collection_modifyitems(config, items):
-    """给"必须有可列举临时目录"的用例打环境性 skip。
-
-    `_NEEDS_LISTABLE_TMPDIR` 目前为空（那 5 条已改为 `build_dir` + 已知路径），
-    所以正常情况这里直接返回；机制保留，将来加 nodeid 即生效。
-    """
-    want = set(_NEEDS_LISTABLE_TMPDIR)
-    if not want:
-        return
-    reason = _reason()
-    if reason is None:
-        return
-
-    for item in items:
-        if item.nodeid in want:
-            item.add_marker(pytest.mark.skip(
-                reason=f"环境性跳过（不是代码缺陷）：{reason}"
-                       "  —— 本用例需要在临时目录里建文件后列举/搜索回来；"
-                       "正常机器上会照常执行。"))
-
-
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """始终输出一行机器可读统计。
 
@@ -201,6 +169,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     sandbox = _reason()
     terminalreporter.write_line(
         "COUNT_SUMMARY: " + " / ".join(parts) + f"  (total {total})"
-        + ("" if sandbox is None else "  [沙箱环境：已跳过环境性用例]"))
+        + ("" if sandbox is None
+           else "  [沙箱限制：临时目录不可列举，测试进程内已打清理补丁]"))
     if sandbox is not None:
         terminalreporter.write_line("SANDBOX_REASON: " + sandbox)

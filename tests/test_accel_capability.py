@@ -36,6 +36,7 @@ if _ACC is not None and _HAS_UE:
 两条都不省。本文件对两条都做断言。
 """
 
+import ast
 import inspect
 import unittest
 
@@ -281,6 +282,131 @@ class TestGuardIsTwoConditions(_CapsTest):
         self.assertEqual(rt._ue("a b"), "a%20b")
         self.assertEqual(rt._ud("a%20b"), "a b")
         self.assertEqual(rt._fb(10 ** 6, 7), "11333311")
+
+
+class TestEveryCallSiteGuardsByCapability(_CapsTest):
+    """**每一个** `_ACC.<op>(...)` 调用点的守卫都必须同时含两条条件。
+
+    `test_every_required_export_has_a_flag` 只证明标志**存在**，
+    `test_source_has_both_conditions` 只覆盖 `ue`/`ud`/`fb` 三个算子。
+    2026-11 审计发现**另外 13 个算子的调用点仍写 `_ACC is not None`** —— 它们
+    在旧产物上不崩，只是因为这几个符号从第一个预编译产物起就存在。
+
+    「只是」靠不住：任何一次**只重建部分平台**的产物（`ue`/`ud`/`fb` 那次事故
+    就是这么发生的），或者将来有人给某个老算子加参数、需要旧产物缺这个符号时，
+    这几行立刻变成 `AttributeError`。而本机（Windows）与「从源码现场构建」的
+    CI 都复现不出来。所以这条测试直接读源码钉死：**每个调用点两条守卫都要有**。
+
+    用 `ast` 而不是正则：正则分不清「这行 `_ACC.fnm(` 所属的 `if` 是哪一条」
+    （`_fnm` 的守卫在调用点上面 2 行，中间还隔着注释与解包），也认不出
+    `if (_ACC is not None and ...)` 这种带括号跨行的形态。
+    """
+
+    @staticmethod
+    def _acc_calls(tree):
+        """收集所有 `_ACC.<attr>(...)` 形态的 Call 节点。"""
+        calls = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if (isinstance(fn, ast.Attribute)
+                    and isinstance(fn.value, ast.Name)
+                    and fn.value.id == "_ACC"):
+                calls.append((node, fn.attr))
+        return calls
+
+    @staticmethod
+    def _enclosing_guards(tree, target):
+        """返回所有**包含** `target` 的 `if` 语句的 test 表达式列表（由外到内）。"""
+        parents = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+        guards = []
+        node = parents.get(target)
+        while node is not None:
+            if isinstance(node, ast.If):
+                guards.append(node.test)
+            node = parents.get(node)
+        return guards
+
+    @staticmethod
+    def _has_none_check(test):
+        """test 里是否出现「`_ACC` 与 `None` 做同一性比较」。
+
+        接受 `_ACC is not None`（现行写法）、`_ACC is None`（取反后等价）以及
+        `!= None` / `== None` 这类等价形态 —— 这条断言守的是**语义**（切臂时
+        短路），不是某一个具体写法。
+        """
+        for node in ast.walk(test):
+            if (isinstance(node, ast.Compare)
+                    and isinstance(node.left, ast.Name)
+                    and node.left.id == "_ACC"
+                    and len(node.ops) == 1
+                    and isinstance(node.ops[0], (ast.Is, ast.IsNot, ast.Eq, ast.NotEq))
+                    and len(node.comparators) == 1
+                    and isinstance(node.comparators[0], ast.Constant)
+                    and node.comparators[0].value is None):
+                return True
+        return False
+
+    @staticmethod
+    def _has_flag(test, flag):
+        return any(isinstance(n, ast.Name) and n.id == flag for n in ast.walk(test))
+
+    def test_all_call_sites_have_both_conditions(self):
+        tree = ast.parse(inspect.getsource(rt))
+        calls = self._acc_calls(tree)
+        self.assertTrue(
+            calls,
+            "没在 `dcg/runtime.py` 里找到任何 `_ACC.<op>(...)` 调用点 —— "
+            "要么解析方式随源码形态变化失效了，要么双活接线被整体移走了",
+        )
+
+        problems = []
+        for call, name in calls:
+            flag = "_HAS_" + name.upper()
+            guards = self._enclosing_guards(tree, call)
+            if not guards:
+                problems.append(
+                    "`_ACC.%s(...)`（第 %d 行）不在任何 `if` 里" % (name, call.lineno))
+                continue
+            if not any(self._has_none_check(g) for g in guards):
+                problems.append(
+                    "`_ACC.%s(...)`（第 %d 行）的守卫缺 `_ACC is not None` —— "
+                    "测量装置切到纯 Python 臂时会 `None.%s`"
+                    % (name, call.lineno, name))
+            if not any(self._has_flag(g, flag) for g in guards):
+                problems.append(
+                    "`_ACC.%s(...)`（第 %d 行）的守卫缺 `%s` —— "
+                    "旧产物上会 %s，而不是退回纯 Python"
+                    % (name, call.lineno, flag, "AttributeError"))
+        self.assertFalse(
+            problems,
+            "双活守卫必须按能力判断（两条条件缺一不可）：\n  " + "\n  ".join(problems),
+        )
+
+    def test_every_flag_is_actually_used_by_a_call_site(self):
+        """反向：不允许有「有标志、没人用」的死标志。
+
+        死标志的危险是**反向**的 —— 它让「按能力判断」看起来已经落地，实际那个
+        算子的调用点还在裸判 `_ACC is not None`，而 `test_every_required_export_has_a_flag`
+        照样绿（它只查标志存在）。
+        """
+        tree = ast.parse(inspect.getsource(rt))
+        used = set("_HAS_" + name.upper() for _, name in self._acc_calls(tree))
+        defined = set(_flag_names())
+        self.assertFalse(
+            sorted(defined - used),
+            "这些 `_HAS_*` 标志没有被任何 `_ACC.<op>(...)` 调用点使用，"
+            "说明对应守卫还在裸判：%s" % "、".join(sorted(defined - used)),
+        )
+        self.assertFalse(
+            sorted(used - defined),
+            "这些调用点用了不存在的标志（会 NameError）：%s"
+            % "、".join(sorted(used - defined)),
+        )
 
 
 class TestFlagsDoNotOverDisable(unittest.TestCase):

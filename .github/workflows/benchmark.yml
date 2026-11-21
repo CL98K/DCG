@@ -8,6 +8,11 @@ on:
       - "evidence/bench_run.py"
       - "evidence/bench_protocol.py"
       - "evidence/bench_fast.py"
+      # 生成器 / 运行时 / 工作负载的改动都会改变基准结果，必须触发重跑；
+      # 只盯 evidence/ 会让「改了 dcg/ 但基准没重跑」成为默认状态。
+      - "dcg/**"
+      - "tests/**"
+      - "pyproject.toml"
   workflow_dispatch:
     inputs:
       rows:
@@ -63,7 +68,8 @@ jobs:
               f.write(f"- Commit: `{os.environ['GITHUB_SHA']}`\n")
               f.write(f"- Python: `{data['python']}`\n")
               f.write(f"- Rows: `{data['protocol']['rows']}`; runs: `{data['protocol']['runs']}`; repeats: `{data['protocol']['repeats']}`\n")
-              f.write("- Runner: `ubuntu-latest` (shared GitHub-hosted runner; timing is observational, not a gate)\n\n")
+              f.write("- 数值来源：**本 workflow 是文档中所有基准数值的唯一权威来源**；本机预跑产物标 `local-provisional`，不进文档正文\n")
+              f.write("- Runner: `ubuntu-latest`（共享 GitHub-hosted runner）。绝对耗时跨跑次不可比，只有同一次跑次内的比值（DCG÷手写）用于判定，±10% 是判定带；本 workflow 不是 pass/fail 门禁，门禁是 `accel-bench --fail-on-regression`\n\n")
               f.write("| Case | DCG µs/row | Hand µs/row | DCG/hand | Verdict |\n|---|---:|---:|---:|---|\n")
               for row in data["rows"]:
                   ratio = row["ratio"]
@@ -71,6 +77,29 @@ jobs:
                   line = f"{row['name']}: DCG={row['dcg_us']:.4f} µs/row, hand={row['hand_us']:.4f} µs/row, ratio={ratio:.2f}x ({verdict})"
                   f.write(f"| {row['name']} | {row['dcg_us']:.4f} | {row['hand_us']:.4f} | {ratio:.2f}× | {verdict} |\n")
                   print(f"::notice::{line}")
+          PY
+
+      - name: Assert CI provenance
+        run: |
+          python -X utf8 - <<'PY'
+          import json
+          import sys
+
+          data = json.load(open("perf_protocol_ci.json", encoding="utf-8"))
+          prov = data.get("provenance") or {}
+          errors = []
+          if prov.get("source") != "ci":
+              errors.append("provenance.source != 'ci': %r" % prov.get("source"))
+          if not prov.get("run_id"):
+              errors.append("provenance.run_id is empty: %r" % prov.get("run_id"))
+          if not str(data.get("generated_at") or "").endswith("+0000"):
+              errors.append("generated_at does not end with +0000: %r" % data.get("generated_at"))
+          if errors:
+              for line in errors:
+                  print("::error::" + line)
+              sys.exit(1)
+          print("::notice::provenance OK: run_id=%s workflow=%s runner=%s os=%s"
+                % (prov.get("run_id"), prov.get("workflow"), prov.get("runner"), prov.get("os")))
           PY
 
       - name: upload benchmark result

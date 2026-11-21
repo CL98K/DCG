@@ -23,7 +23,7 @@
 
 ```
 dcg/
-├─ __init__.py          顶层公开面：12 个契约符号 + __version__
+├─ __init__.py          顶层公开面：13 个符号（12 个契约符号 + __version__）
 ├─ schema.py            Schema 校验与归一化
 ├─ ir.py                IR 节点定义与结构工具（41 个符号）
 ├─ jx/                  表达式层
@@ -439,7 +439,7 @@ class Registry:
 | `trace_artifact` | trace 产物路径；`output.trace=true` 时为 `<out>/gen/<name>.trace.py`，否则 `None`。`generate()` 不产 trace（它是纯函数，只返回源码字符串，不落盘）；只有走 `build()` 且 `output.trace=true` 才会额外生成这个文件 |
 | `artifact_sha256` | 产物字节的 sha256（交付后校验落盘内容没被改过） |
 | `generator_version` | 生成器版本 `<dcg.__version__>.g1`；版本变了意味着产物语义可能变，旧产物要重新生成 |
-| `runtime_helper_hash` | `dcg.runtime` 的 helper 指纹（`SOURCE` 逐条 sha1 的前 16 位）：产物实际执行的是运行期 helper，这个值变了就说明语义来源变了 |
+| `runtime_helper_hash` | `dcg.runtime` 的 helper 指纹：把 `SOURCE` 按名字排序后，逐条以 `名字` + `\0` + `源码` + `\1` **流式喂进同一条 sha1**，取前 16 位十六进制。不是逐条各算 sha1 再拼；参与指纹的只有 `SOURCE`（键集恒等于 `HELPERS`），`set(__all__) - set(SOURCE)` 的 10 个名字（`CLOCK`/`HELPERS`/`RANDOM`/`SOURCE`/`SOURCE_NEEDS_MATH`/`SOURCE_PRELUDE`/`UNDEF`/`UNDEFINED_SEMANTICS`/`_U`/`_cmp_ok`）不参与。产物实际执行的是运行期 helper，这个值变了就说明语义来源变了 |
 | `lines` / `chars` | 产物行数 / 字符数（**报告项，不是门禁**） |
 | `cython` | **恒为 `False`**：`build()` 没有 `cython` 参数（签名是 `build(schema, out_dir, *, name=None, overwrite=False, registry=None, strict_qualname=True)`），manifest 里这个键硬编码写死 `False`。Cython 产物只能走 `generate(schema, cython=True)` 直接拿源码，不经 `build()` 落盘 |
 
@@ -551,11 +551,15 @@ index -> return {i:r for i,r in enumerate(_o)}
 
 ```
 [from dcg.runtime import *]      # 仅在真的用到 helper 时出现（按需）
+[from dcg.table import _tm as _dot]  # 仅在 schema 含 $lookup 时出现（按需）
+[_SP=[...]]                      # 仅在有表连接时出现：右表建索引规格
 [def _pyN(...): <py{} 块体>]      # 每个 py{} 块一个，定义在 run() 之外
-def run(_d):
+def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽略
  ...                             # 循环体：行首解包 + 逐字段计算 + 组装
  return <按 shape 的返回式>
 ```
+
+`run` 的签名**恒为** `def run(_d,tables=None):`，与 schema 含不含 `$lookup` 无关（2.3.0 起统一；此前的「签名随 schema 变化」已废止）。**不含 `$lookup` 的产物**里，`tables` 从头到尾没有被读过：不出现 `_SP`、不出现 `_dot`、也不 `import dcg.table`，`run(data)` / `run(data, None)` / `run(data, {'x': 1})` 三种调用结果完全相同。**含 `$lookup` 的产物**里，第二参是 `{表名: dcg.Table 或 [行, ...]}`，缺省 `None` 时 `_dot(tables,_SP)` 内部按空表处理（声明了连接却没注入表 → 运行期 `TypeError`，见 `DCG Join 能力设计.md` §7.1）。这条签名属于冻结面（`DCG Join 能力设计.md` §9）：签名不随 schema 变化，同一份 schema 增删一个 `$lookup` 不会改变调用约定。
 
 产物*不写 docstring*：来源由 manifest 的 `schema_sha1` 记录；产物正文保持最小。
 
@@ -572,13 +576,15 @@ def run(_d):
 8. **变量名确定性、可读、1–3 字符**：`_` + 字段短名（链段命名 `_a` `_a1` `_a2`，冲突加数字后缀）；由字段声明顺序与链结构决定，禁止 random；命名只跟声明序与链有关、与计算顺序无关，保证同 schema 产物在**同 `generator_version` 下**逐字节可复现（跨版本可能变，需重新生成）。
 9. **Cython 模式同源**：`cython=True` 的产物恒等于「纯 Python 产物 + 每局部一行 `cdef object`」，逐行一一对应，不改语义。
 
-**这九条由谁保证**（九条是判据全集；门禁只判其中结构上可判的子集，两者不是同一个集合）：
+> 编号提醒：上表九条是**文档口径**。`tests/codegen_rules.py` 里的 `ruleN_*(...)` 用的是另一套编号，**不要按数字对齐**：`rule1`=本条 1、`rule2`=本条 2 前半、`rule3`=本条 2 后半（零中转）、`rule4`=本条 3、`rule6`=本条 5、`rule7`=本条 7、`rule8`=本条 8、`rule9`=本条 9；而 `rule5_no_rowlevel_try`（行级 `try/except` 移出循环）在上表**没有编号**，本条 4（无冗余类型转换）与本条 6（`compile()` 恰好一次）在分析器里**没有对应实现**。
+
+**这九条由谁保证**（九条是判据全集；判据只在 `tests/codegen_rules.py` 里实现一次，其余承担者都是调用它，只有分析器覆盖不到的两条例外）：
 
 | 承担者 | 承担范围 | 说明 |
 | --- | --- | --- |
-| `evidence/accept.py::g_zero_redundancy`（门禁，标签 `zero-redundancy: structurally checkable subset`） | 规则 1（仅朴素 `R[N]` 前缀形态）、规则 2、规则 5 | 纯文本扫描能判的部分。标签里不带数字，因为它不是「九条」也不是任何固定条数的全集 |
-| `tests/test_codegen_snapshot.py::TestZeroRedundancy` | 规则 1–9 逐条断言 | 规则 6 由 `builtins.compile` spy 真断言「恰好一次」——文本扫描数不出 `compile` 调用次数，所以这条只有测试能守 |
-| `tests/codegen_rules.py` 的九个分析器（经 `tests/test_e2e_flight.py::TestCodegenRules::test_zero_redundancy` 在 CAP/M0 上全跑） | 规则 1–9 | 静态分析器逐条判定生成码 |
+| `tests/codegen_rules.py`（`CHECKS` / `run_all`，**判据唯一真源**） | 上表规则 1、2、3、5、7、8、9 | 静态分析器逐条判定生成码。规则 4（无冗余类型转换）与规则 6（每次 build 只 `compile` 一次）**没有分析器**，见下两行。`run_all` 另含一条上表没有编号的分析器：**行级 `try/except` 必须移出循环**（只判循环内的 `try`），它是实现侧的形态约束，不在上表九条编号内 |
+| `tests/test_codegen_snapshot.py::TestZeroRedundancy` | 规则 1–9 逐条断言 | 九个 `test_ruleN_*` 全部改调 `tests/codegen_rules.py` 的 `ruleN_*(...)`，判据不在测试里重写；分析器覆盖不到的**规则 4**（`int(`/`float(` 文本断言）与**规则 6**（`builtins.compile` spy 真断言「恰好一次」——文本扫描数不出 `compile` 调用次数）仍由本文件独守 |
+| `evidence/accept.py::g_zero_redundancy`（门禁，标签 `zero-redundancy: nine shape rules (tests/codegen_rules.py)`） | 规则 1–9（调 `run_all`） | 不自己写正则：用 `importlib` 按文件路径加载 `tests/codegen_rules.py`（accept 门禁必须零第三方依赖，不能 `import pytest`），再调 `run_all(body, M0, cython 产物)`。另保留三条比分析器更粗更严的本地加固文本扫描（`= None` 任意位置、`_R[N]` 绑定后从不使用、一个行下标都没发出来） |
 | `tests/test_rule_consistency.py` | 不承担九条形态规则中的任何一条 | 它守的是另外 5 条「文档↔实现表述一致性」（`optional` 开关、`$name` token 形态、helper 计数三处同数、`SchemaError` 句式、性能结论与 `perf_protocol.json` 同源），不要把它算进本表前三行 |
 
 > 口径提醒：本文的「九条」是形态规则；§5 另有「undefined 六条语义」，是语义规则，两者无关。
@@ -716,7 +722,9 @@ def run(_d):
 
 **`_Undef.__bool__` 返回 `False`**：`if x` 对 undefined 取假。`_tru` 白名单的等价性依赖这一点（比较/`in` 等只可能产出 `True`/`False`/`undefined` 时，`if _tru(x)` 与 `if x` 布尔结果相同）；`tests/test_sentinel_integrity.py` 钉住该行为。
 
-行内 undefined 出口：`expr` 字段可能返回 undefined 时（如 `expr: "$lookup({},'k')"` 且无 `optional`/`default`），产物形如 `_c([_lk({},'k')])` —— UNDEF 哨兵会**原样进入输出**（不是 JSON 合法值）。因此这类字段必须声明 `optional`（落 `None`）或 `default`（落默认值）；引擎**不自动守卫**：自动守卫会改变所有产物形态与性能，属未来可选项；当前要求用户对可能返回 undefined 的 `expr` 字段显式声明 `optional`/`default`，哨兵由用户承担。`_hb`/`_ha` 只守 `before`/`after` 数据级钩子的返回值，不守行内字段（`_hb`/`_ha` 见 §4.1「返回值守卫」）。
+行内 undefined 出口：`expr` 字段可能返回 undefined 时（如 `expr: "$lookup($.id,'cust','id')"` —— 表的 `id` 没命中，整行形态返回 `undefined` —— 且无 `optional`/`default`），产物形如 `_c([_id,_i0.gr(_id)])`，UNDEF 哨兵**原样进入输出**（不是 JSON 合法值）。同一字段加上 `optional: true` 后产物立刻变成 `_t1=_i0.gr(_id); cust=None if _t1 is _U else _t1`，输出落 `None`。因此这类字段必须声明 `optional`（落 `None`）或 `default`（落默认值）；引擎**不自动守卫**：自动守卫会改变所有产物形态与性能，属未来可选项；当前要求用户对可能返回 undefined 的 `expr` 字段显式声明 `optional`/`default`，哨兵由用户承担。`_hb`/`_ha` 只守 `before`/`after` 数据级钩子的返回值，不守行内字段（`_hb`/`_ha` 见 §4.1「返回值守卫」）。
+
+> 历史注记：本段曾用 `$lookup({},'k')` 作例子。那是 2.2.2 及以前的**两参形态**（对一个对象取键），2.2.3 起已移除，现在会直接抛 `SchemaError: $lookup 的两参形态（对象取键）已在 2.2.3 移除`。结论（行内 undefined 原样出口）没变，只是示例必须换成上面这种合法的表连接形态。
 
 > **四种读法一张表**（自上而下命中即定：`default` 最优先，然后看 `optional`，最后看 `type`）：
 >
@@ -733,7 +741,7 @@ def run(_d):
 
 **实现方针：所有算子必须是 EAFP 的**——假定绝大多数参数合法，正常路径先算、异常再兜底、成功路径末尾才判结果域。**完整骨架、为什么不能只写 `try/except`、算子内联实测收益、精确类型判断的理由，全部见架构文档 §7.5 策略二，本节不复述。**
 
-EAFP 的覆盖面：`dcg/runtime.py` 的 `HELPERS` 共 **97** 个，其中 **56** 个带 `try/except`（EAFP 形态），另 41 个不带。不带的那批里没有「一条可能抛异常的计算」可包——它们是纯类型分派或纯遍历（`$length` 按 str / list / dict 三种类型走不同分支，`$count` 把标量按 1 计），语义是「先问类型再决定」，硬包一层 `try` 只增加噪声。「15 个 EAFP 算子」指的是 `JSONata 语法.md` §17.2 那张运算符级/单参 helper 表（算术 5、一元 2、比较 4、数值单参 4，加旧/备用实现 `_pg`），它讲的是运算符骨架的形态，不是全部 helper 的异常处理覆盖面。
+EAFP 的覆盖面：`dcg/runtime.py` 的 `HELPERS` 共 **98** 个，其中 **56** 个带 `try/except`（EAFP 形态），另 42 个不带。不带的那批里没有「一条可能抛异常的计算」可包——它们是纯类型分派或纯遍历（`$length` 按 str / list / dict 三种类型走不同分支，`$count` 把标量按 1 计），语义是「先问类型再决定」，硬包一层 `try` 只增加噪声。「15 个 EAFP 算子」指的是 `JSONata 语法.md` §17.2 那张运算符级/单参 helper 表（算术 5、一元 2、比较 4、数值单参 4，加旧/备用实现 `_pg`），它讲的是运算符骨架的形态，不是全部 helper 的异常处理覆盖面。
 
 这里只记接口层必须知道的三条约束：
 
@@ -777,7 +785,7 @@ EAFP 的覆盖面：`dcg/runtime.py` 的 `HELPERS` 共 **97** 个，其中 **56*
 
 ```python
 # dcg: V2_CAP
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -792,7 +800,7 @@ def run(_d):
 
 ```python
 # dcg: V2_M0
-def run(_d):
+def run(_d,tables=None):
  _d=_d['index']
  _o=[]
  _c=_o.append
@@ -821,7 +829,7 @@ def run(_d):
 
 ## 5. 公开 API
 
-### 5.1 顶层公开面 —— 12 个符号
+### 5.1 顶层公开面 —— 13 个符号（12 个契约符号 + `__version__`）
 
 ```python
 from .schema import validate, SchemaError
@@ -831,7 +839,7 @@ from .table import Table, prepare, bind
 
 __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
            "compile_expr", "Unsupported", "Registry",
-           "Table", "prepare", "bind", "specs_of"]
+           "Table", "prepare", "bind", "specs_of", "__version__"]
 ```
 
 | 符号 | 签名 | 说明 |
@@ -844,12 +852,12 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 | `compile_expr` | `compile_expr(src, *, loc_base=(1,1), registry=None) -> tuple` | JSONata → IR |
 | `Unsupported` | `Unsupported(feature, loc=None, msg=None)` | 不支持项异常（§7.2） |
 | `Registry` | `Registry().fn(name, func)` / `.get(name)` / `.qualname(name)` / `.names()` / `.unregister(name)`（另有 `in` / `[]` / `len()` 容器协议） | 用户函数注册表；注册对象必须模块级可导入（lambda/闭包/局部函数在 compile 期报 `Unsupported`，因为产物按 qualname 做 `getattr` 导入）。`qualname()` 是这条约束的守卫，`get()` 未注册返回 `None` 而 `[]` 抛 `KeyError`。完整方法语义见 §3.1 |
-| `Table` | `Table(rows, *, keep_rows=False)` | 右表运行期对象；`.index(key, mode='strict', strategy='one')` / `.range(key, hi=None)` / `.release()`（§5.4） |
-| `prepare` | `prepare(specs, tables, *, release=True) -> dict` | 按 `specs_of()` 的规格一次性建索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}` |
+| `Table` | `Table(rows, keep_rows=True)` | 右表运行期对象；`.index(key, mode='strict', strategy='one')` / `.range(key, hi, mode='strict', strategy='one')` / `.find(kind, key, mode, strategy, hi)` / `.release()`（§5.4）。`keep_rows` 是位置参数而非 keyword-only，默认 `True`；`range()` 的 `hi` 必填（没有 `hi=None` 的默认） |
+| `prepare` | `prepare(specs, tables, release=True) -> dict` | 按 `specs_of()` 的规格一次性建索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}`。`release` 是位置参数而非 keyword-only |
 | `bind` | `bind(specs, tables) -> dict` | 只校验 + 绑表、不建索引（已建好索引的场景用） |
 | `specs_of` | `specs_of(schema, *, registry=None) -> list` | schema 需要右表建索引的规格列表（按 `$lookup` 出现顺序；槽位号即下标） |
 
-`dcg/__init__.py` 另导出 `__version__`（`"2.2.5"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）；它不是第 13 个契约符号，只是 manifest 的 `generator_version` 数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
+`dcg/__init__.py` 另导出 `__version__`（`"2.3.0"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
 
 > 安全注解：schema 是**构建期可信输入**。反引号段与 `py{}` 块被原样嵌入产物并在运行期执行任意 Python——`ast.parse` 只约束语法，不拦 `open()` / `__import__`；`Registry` 按 qualname 导入，只支持模块级可导入的函数（lambda/闭包在 build 期报 `Unsupported`）。详见 §3.1（Registry 公开面）、§3.8（反引号段与 `py{}`）与 §7。
 
@@ -865,24 +873,29 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 ### 5.3 入口
 
 * **生成器入口**（`dcg/build.py`）：只把参数转发给生成器，工程里没有第二份生成逻辑（§4.1）。
-* **运行期公开面**只有 §5.1 的 12 个符号加 `dcg.runtime` 的 helper 面。
+* **运行期公开面**只有 §5.1 的 13 个符号加 `dcg.runtime` 的 helper 面。
 
 ### 5.4 表连接运行期面（`dcg.table`）
 
-`dcg/table.py` 是表连接的运行期实现，也是 §5.1 里 `Table` / `prepare` / `bind` / `specs_of` 的来源。它只依赖 `dcg.runtime`（`UNDEF` 哨兵）与标准库 `bisect`，零第三方依赖；产物通过 `from dcg.table import _tm as _dot` 一行拿到入口。
+`dcg/table.py` 是表连接的运行期实现，也是 §5.1 里 `Table` / `prepare` / `bind` 的来源（`specs_of` **不在**本模块，它在 `dcg/codegen.py`，负责从 schema 里生成规格）。它只依赖 `dcg.runtime`（`UNDEF` 哨兵）与标准库 `bisect`，零第三方依赖；产物通过 `from dcg.table import _tm as _dot` 一行拿到入口。
 
 | 对象 | 成员 | 语义 |
 |---|---|---|
-| `Table` | `Table(rows, *, keep_rows=False)` | 包住右表行列表；`keep_rows=False` 时 `release()` 后可丢弃原始行只留索引 |
+| `Table` | `Table(rows, keep_rows=True)` | 包住右表行列表。`keep_rows` 是位置参数、默认 `True`（保留原始行）；要省内存就在建表时传 `keep_rows=False`，此时 `release()` 可直接丢弃行 |
 | | `.index(key, mode="strict", strategy="one")` | 建哈希索引，返回 `Index`；`key` 是单个列名 |
-| | `.range(key, hi=None)` | 建区间索引，返回 `RangeIndex`（按 `key` 排序 + `bisect`） |
-| | `.release()` | 丢原始行（索引仍在），用于「左表只读一次」的内存优化 |
+| | `.range(key, hi, mode="strict", strategy="one")` | 建区间索引，返回 `RangeIndex`（按 `key` 排序 + `bisect`）；`hi` **必填**，上界开放时传 `None`（内部映射为无穷），没有 `hi=None` 的默认值 |
+| | `.find(kind, key, mode, strategy, hi)` | 按 `kind`（`"eq"` / `"range"`）取已建索引，缓存未命中时内部建索引；缓存键对 `kind="eq"` 是 `(key, mode, strategy, None)`、对 `kind="range"` 是 `(key, mode, strategy, hi)` |
+| | `.release()` | 丢原始行（索引仍在），用于「左表只读一次」的内存优化；`keep_rows=True` 时直接 `raise RuntimeError("keep_rows=True 的 Table 不允许释放行数据")` |
 | `Index` | `.g(k)` / `.a(k)` | `one`/`first` 取行、`all` 取行列表 |
-| | `.gv(k, col)` / `.ga(k, col)` | 同上，取列值 |
+| | `.gv(k, col)` / `.ga(k, col)` | 同上，取列值（`ga` 跳过 `None`） |
 | | `.gr(k)` / `.gar(k)` | 同上，取整行（浅拷贝） |
 | | `.q(k, left, pred, col)` / `.qa(k, left, pred, col)` | 谓词形态：先按等值前缀取候选，再用谓词过滤；`col=None` 表示整行 |
-| | `.agg(col, kind)` | 预聚合（`sum`/`count`/`max`/`min`/`avg`），按桶缓存 |
+| | `.agg(col, kind)` | **旧的全表预聚合路径**（`sum`/`count`/`max`/`min`/`avg`），只对 `strategy='all'` 的索引有意义，否则 `ValueError`。产物不走它——产物走下面的 `.aggs()` |
+| | `.aggs(k, col, kind)` | 按桶的预聚合，`_lk` 的聚合改写落在它上面（二级缓存 `self._aggs[(col, kind)][probe_key]`） |
+| | `.bucket(k)` / `.spec()` | 取桶对象 / 回读建索引时的规格 |
 | `RangeIndex` | `.pick(x)` / `.pv(x, col)` / `.pr(x)` | 找 `lo <= x < hi` 的行 / 列值 / 整行 |
+| | `.pick_all(x)` / `.pva(x, col)` / `.pra(x)` | 同上，返回全部命中（列表） |
+| | `.spec()` | 回读建索引时的规格 |
 
 **未命中口径**：列值 `None`、整行 `undefined`（`dcg.runtime.UNDEF`）、`all` 形态 `[]`。`Index._cand` 在等值键未命中时返回**空元组**（不是 `(_EMPTY,)`），所以谓词里可以直接按行访问字段。
 

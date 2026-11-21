@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -35,21 +36,59 @@ _REPORT = os.path.join(_ROOT, "验收报告.md")
 _PROTOCOL = os.path.join(_ROOT, "evidence", "perf_protocol.json")
 _ARCH = os.path.join(_ROOT, "DCG 整体设计方案与架构文档.md")
 
-#: 允许的「收集数 - passed」跳过区间。
+#: 已登记的「环境性跳过」用例 —— 唯一允许出现在「收集数 - passed」差额里的东西。
 #:
-#: * 正常机器：8 —— `test_codegen_snapshot.py` 的 4 条非确定 helper 对拍
-#:   + `test_doc_samples.py` 的 4 条非确定函数样例（`$now`/`$millis`/`$random`/
-#:   `$shuffle`），与机器无关。
-#: * 干净树再加 1 —— `test_report_has_no_per_round_workspace_inventory` 在没有
-#:   未跟踪证据文件时跳过，于是 9。
+#: 这里原来是一个魔数区间 `_SKIP_RANGE = range(8, 10)`。区间只约束**条数**，不约束
+#: **谁**被跳过：任何一条新写的 skip、或某个环境把某条既有用例整体跳过，都能落在
+#: 区间里蒙混过关（把 10 改成 11 只是把另一处环境差异钉死，不是守护）。现在改成
+#: 显式登记表，两个方向都钉住：
 #:
-#: 曾经还有一档「DSH 文件沙箱 +10」：`tests/conftest.py` 探测到
-#: `tempfile.mkdtemp` 子目录不可列举后，给 `_NEEDS_LISTABLE_TMPDIR` 里的用例打
-#: 环境性 skip。那些用例现已改为显式使用 `_tmp/build/<用例名>` 目录，
-#: `_NEEDS_LISTABLE_TMPDIR` 置空，沙箱不再多跳 —— 故区间收紧成 8~9。
+#: * 条数：报告里的「收集数 - passed」必须**等于**登记表在当前环境下算出的条数
+#:   （见 ``_expected_skips()``），不再是「落在某个区间」；
+#: * 身份：登记表里的每个 nodeid 必须真的出现在 `--collect-only` 输出里 —— 用例被
+#:   删掉或改名后登记表会腐烂，等于豁免了一个不存在的用例。
 #:
-#: 区间而不是定值：唯一会浮动的是「干净树 +1」这一条，取决于工作区状态。
-_SKIP_RANGE = range(8, 10)
+#: ``_ALWAYS_SKIPPED`` 与机器无关；其余按当前环境由 ``_expected_skips()`` 挑用。
+_ALWAYS_SKIPPED = (
+    # `tests/test_codegen_snapshot.py` 的 4 条非确定 helper 对拍：结果不可复现
+    "tests/test_codegen_snapshot.py::TestHelperBehaviourParity::"
+    "test_fragment_matches_callable[_nw]",
+    "tests/test_codegen_snapshot.py::TestHelperBehaviourParity::"
+    "test_fragment_matches_callable[_ms]",
+    "tests/test_codegen_snapshot.py::TestHelperBehaviourParity::"
+    "test_fragment_matches_callable[_rn]",
+    "tests/test_codegen_snapshot.py::TestHelperBehaviourParity::"
+    "test_fragment_matches_callable[_sh]",
+    # `tests/test_doc_samples.py` 的 4 条非确定函数样例（同上）
+    "tests/test_doc_samples.py::test_sample_result_matches_engine[$now]",
+    "tests/test_doc_samples.py::test_sample_result_matches_engine[$millis]",
+    "tests/test_doc_samples.py::test_sample_result_matches_engine[$random]",
+    "tests/test_doc_samples.py::test_sample_result_matches_engine[$shuffle]",
+)
+
+#: 没装 `jsonata` 时（CI 不装 `[dev]` extra）官方实现交叉核对那一条跳过。
+_NO_JSONATA_SKIPPED = (
+    "tests/test_jx_conformance.py::test_cross_check_against_official_jsonata",
+)
+
+#: 工作区干净（没有未跟踪证据文件）时，负向守护那一条自己跳过。
+_CLEAN_TREE_SKIPPED = (
+    "tests/test_sync_contract.py::test_report_has_no_per_round_workspace_inventory",
+)
+
+#: 项目根没有本会话状态区文件时，两条状态区断言跳过。
+_NO_STATE_FILE_SKIPPED = (
+    "tests/test_sync_contract.py::test_progress_md_has_objective",
+    "tests/test_sync_contract.py::test_progress_md_has_runtime_state_fields",
+)
+
+#: 所有**可能**被算进差额的用例（登记表全集，用于校验登记表没腐烂）。
+_ALL_REGISTERED_SKIPS = (
+    _ALWAYS_SKIPPED
+    + _NO_JSONATA_SKIPPED
+    + _CLEAN_TREE_SKIPPED
+    + _NO_STATE_FILE_SKIPPED
+)
 
 
 def _read(path: str) -> str:
@@ -57,13 +96,14 @@ def _read(path: str) -> str:
         return fh.read()
 
 
-def _collect_counts() -> tuple:
-    """真实收集数：返回 `(passed_total, skipped, collected)`。
+#: `--collect-only` 原始输出的一次性缓存：计数与 nodeid 校验共用同一次子进程。
+_COLLECT_OUTPUT: list = []
 
-    用 `--collect-only -q` 的汇总行拿总数，再单独跑一次拿到 passed / skipped 的准确
-    分布代价太高，所以这里只做**静态**校验：拿收集总数与文档自述比对（passed 与
-    skipped 之和必须等于总数，且两者都由文档给出）。
-    """
+
+def _collect_output() -> str:
+    """`--collect-only` 的原始 stdout（进程内缓存，只起一次 pytest 子进程）。"""
+    if _COLLECT_OUTPUT:
+        return _COLLECT_OUTPUT[0]
     # 子进程必须与这里的 `encoding="utf-8"` 对齐：`tests/conftest.py` 的
     # `pytest_terminal_summary` 会打中文 `SANDBOX_REASON`，Windows 上子进程默认按
     # GBK 写 stdout，父进程按 utf-8 解码会在词中间撞上 0xcf 之类的字节
@@ -77,11 +117,57 @@ def _collect_counts() -> tuple:
          "-p", "no:cacheprovider", os.path.join(_ROOT, "tests")],
         capture_output=True, text=True, encoding="utf-8", cwd=_ROOT, env=env,
     ).stdout
-    # 末行形如 "1146 tests collected in 0.36s"（注意别加 `-q`：conftest 的
-    # `pytest_terminal_summary` 会先打一行 COUNT_SUMMARY，`-q` 下就看不到汇总了）
+    # 注意别加 `-q`：conftest 的 `pytest_terminal_summary` 会先打一行 COUNT_SUMMARY，
+    # `-q` 下就看不到汇总行、也拿不到逐条 nodeid 了。
+    _COLLECT_OUTPUT.append(out)
+    return out
+
+
+def _collect_counts() -> int:
+    """真实收集数：`--collect-only` 汇总行里的 collected 总数。"""
+    out = _collect_output()
+    # 汇总行形如 "1146 tests collected in 0.36s"
     m = re.search(r"(\d+)\s+tests?\s+collected", out)
     assert m, "无法从 collect-only 输出解析收集总数：\n" + out[-800:]
     return int(m.group(1))
+
+
+def _collect_nodeids() -> set:
+    """`--collect-only` 输出的全部 nodeid（含参数化后缀），用于校验登记表未腐烂。"""
+    out = _collect_output()
+    ids = {line.strip() for line in out.splitlines()
+           if line.strip().startswith("tests/") and "::" in line}
+    assert ids, "无法从 collect-only 输出解析 nodeid：\n" + out[-800:]
+    return ids
+
+
+def _tree_has_no_untracked_evidence() -> bool:
+    """与 ``test_report_has_no_per_round_workspace_inventory`` 同一判定口径。
+
+    ``True`` 表示那条测试此刻**会自行跳过**（工作区干净，或根本没有可用的 git）。
+    """
+    try:
+        untracked = _git_untracked()
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - 无 git 环境
+        return True
+    return not [p for p in untracked
+                if not _is_generated_artifact(p) and not _is_runtime_state(p)]
+
+
+def _expected_skips() -> tuple:
+    """当前环境**应当**出现的确切跳过用例（nodeid 元组）。
+
+    恒定项与机器无关；其余三项按环境挑用，判定口径与那些测试里的 ``pytest.skip``
+    一一对应 —— 谁会被跳过，就在这里点名。
+    """
+    expected = list(_ALWAYS_SKIPPED)
+    if importlib.util.find_spec("jsonata") is None:
+        expected += list(_NO_JSONATA_SKIPPED)
+    if _tree_has_no_untracked_evidence():
+        expected += list(_CLEAN_TREE_SKIPPED)
+    if _progress_path() is None:
+        expected += list(_NO_STATE_FILE_SKIPPED)
+    return tuple(expected)
 
 
 #: 由工具 `生成` 的中间产物，不是证据、不该登记进 `验收报告.md`。
@@ -120,12 +206,21 @@ def _is_generated_artifact(path: str) -> bool:
 #: 为什么不登记进 `验收报告.md`：登记等于把「每轮都会变的调度快照」写进交付文档，
 #: 报告会随轮询不断过期，而它并不承载任何可验收的结论。所以这里按「非交付物」
 #: 排除，而不是把它塞进报告的工作区清单。
+#:
+#: `AGENTS.md` §7 起改为「状态区按会话隔离」：状态文件名带会话标识
+#: （`{session_id}_PROGRESS.md` / `{session_id}_PROGRESS_LOG.md`），平台不提供
+#: 会话标识时才退化为 `PROGRESS.md` / `PROGRESS_LOG.md`。因此这里认**两代命名**：
+#: 一是两个退化名，二是任何以 `_PROGRESS.md` / `_PROGRESS_LOG.md` 结尾的名字。
+#: 只认前者的话，会话隔离后新形态的状态文件会被当成未跟踪证据报红。
 _RUNTIME_STATE_NAMES = ("PROGRESS.md", "PROGRESS_LOG.md")
+_RUNTIME_STATE_SUFFIXES = ("_PROGRESS.md", "_PROGRESS_LOG.md")
 
 
 def _is_runtime_state(path: str) -> bool:
     """该未跟踪路径是否属于 AGENTS.md §7 的根目录运行时状态文件。"""
-    return path in _RUNTIME_STATE_NAMES
+    if "/" in path:
+        return False  # 只认项目根一级，子目录里的同名文件不算状态区
+    return path in _RUNTIME_STATE_NAMES or path.endswith(_RUNTIME_STATE_SUFFIXES)
 
 
 def _git_untracked() -> list:
@@ -172,7 +267,12 @@ def test_docs_other_than_report_have_no_test_counts():
 
 
 def test_report_test_count_matches_collection():
-    """`验收报告.md` 是测试计数的唯一出处，且必须与真实收集数一致。"""
+    """`验收报告.md` 是测试计数的唯一出处，且必须与真实收集数一致。
+
+    「收集数 - passed」的差额只允许由 ``_expected_skips()`` 点名的环境性跳过构成：
+    条数必须**精确等于**登记表在当前环境算出的条数（不算区间），登记表本身也用
+    `--collect-only` 的 nodeid 反查，避免它腐烂成一个豁免不存在用例的空转名单。
+    """
     total = _collect_counts()
     report = _read(_REPORT)
 
@@ -193,11 +293,22 @@ def test_report_test_count_matches_collection():
     bad_f = {p for p in pairs if p[1] != 0}
     assert not bad_f, "验收报告宣称有失败 %s，但验收要求全绿" % sorted(bad_f)
 
+    # 登记表不许腐烂：点名的用例必须真实存在（否则等于豁免了一个不存在的用例）。
+    ids = _collect_nodeids()
+    unregistered = sorted(set(_ALL_REGISTERED_SKIPS) - ids)
+    assert not unregistered, (
+        "跳过登记表里的用例在 `--collect-only` 输出里不存在（被删/改名了？）：%s"
+        % unregistered
+    )
+
+    expected = _expected_skips()
     for passed, _failed in pairs:
         n_skipped = total - passed
-        assert n_skipped in _SKIP_RANGE, (
-            "验收报告里 %d tests - %d passed = %d 条跳过，落在预期区间 %d~%d 之外"
-            % (total, passed, n_skipped, _SKIP_RANGE[0], _SKIP_RANGE[-1])
+        assert n_skipped == len(expected), (
+            "验收报告里 %d tests - %d passed = %d 条跳过，但当前环境登记的跳过是 %d 条："
+            "%s。差额必须**全部**是已登记的环境性跳过；新写的 skip 要先登记进 "
+            "`_ALWAYS_SKIPPED` / 对应的条件登记表，并在 `验收报告.md` 里同步口径"
+            % (total, passed, n_skipped, len(expected), list(expected))
         )
 
 
@@ -457,6 +568,21 @@ def _report_sections(text: str) -> list:
     sections.append((title, "\n".join(buf)))
     return sections
 
+
+def _prose_lines(body: str) -> list:
+    """一节的**散文／项目符号**行：丢掉以 ``|`` 起头的 Markdown 表格行。
+
+    第 3 条断言要禁的是「拿散文成段罗列未跟踪路径」这种逐轮清单；而 §3.1 那
+    张逐个测试文件登记的表格正是**交付物清单的合法载体** —— 见
+    ``test_report_has_no_per_round_workspace_inventory`` 的 docstring 原句
+    「交付物清单该由 §3.1 的测试表表达」。表格行（含分隔行）一律以 ``|`` 起头，
+    所以按行滤掉它们之后，统计范围就落回散文本身：散文里出现 2 条以上照样报红，
+    一条都不放过。
+    """
+    return [line for line in body.split("\n")
+            if not line.lstrip().startswith("|")]
+
+
 def test_report_has_no_per_round_workspace_inventory():
     """`验收报告.md` 是结果文件，不得写入逐轮的未跟踪文件 / 工作区清单。
 
@@ -468,15 +594,18 @@ def test_report_has_no_per_round_workspace_inventory():
     三条断言都只问「报告里不许出现什么」：
     1. 不许出现「本轮新增」「工作区清单」这类逐轮过程章节标题；
     2. 不许把 `git status` 的 `??` 输出原样搬进报告；
-    3. 任何一节里都不许罗列 2 条以上当前未跟踪的仓库路径 —— 一条是允许的
-       （§3.1 的测试文件表本来就要点名每个测试文件），成表罗列就是清单。
+    3. 任何一节的**散文／项目符号**里都不许罗列 2 条以上当前未跟踪的仓库路径
+       —— 一条是允许的，成段罗列就是清单。统计只看散文，不看 Markdown 表格
+       行（见 `_prose_lines`）：第 1 条已经说明交付物清单该由 §3.1 的测试表
+       表达，那张表逐行登记全部测试文件本就是它的职责，把表格行数进「清单」
+       会让两条断言互斥（表要全列 ↔ 不许列），所以这里按行排除表格行。
 
     读 `git status` 只为拿到「当前未跟踪路径」这个客观对照集；由工具生成的
     中间产物（`dcg.egg-info/`、`pytest.log`，见 `_is_generated_artifact`）与
     根目录运行时状态文件（`PROGRESS.md` / `PROGRESS_LOG.md`，见
-    `_is_runtime_state` 与 `AGENTS.md` §7）不是对照对象。干净树时没有对照
-    对象，直接 skip —— 这条 skip 是报告 §1.2「干净树 9 skipped」口径的一部分，
-    `_SKIP_RANGE` 依赖它存在。
+    `_is_runtime_state`）不是对照对象。干净树时没有对照对象，直接 skip ——
+    这条 skip 已登记在 `_CLEAN_TREE_SKIPPED`，并由 `_expected_skips()` 按当前
+    工作区状态计入「收集数 - passed」的差额；判定口径见 `_tree_has_no_untracked_evidence`。
     """
     try:
         untracked = _git_untracked()
@@ -500,26 +629,48 @@ def test_report_has_no_per_round_workspace_inventory():
         "不属于验收结论")
 
     for title, body in _report_sections(report):
-        listed = [p for p in evidence if p in body]
+        prose = "\n".join(_prose_lines(body))
+        listed = [p for p in evidence if p in prose]
         assert len(listed) <= 1, (
-            "验收报告「%s」一节罗列了 %d 条当前未跟踪路径 %s：一节里成表列"
-            "未跟踪文件就是「本轮新增文件」清单，请删掉，把结论留在能力／交付物"
-            "语境里" % (title, len(listed), listed[:5]))
+            "验收报告「%s」一节的散文里罗列了 %d 条当前未跟踪路径 %s：一节里成"
+            "段列未跟踪文件就是「本轮新增文件」清单，请删掉，把结论留在能力／交付"
+            "物语境里（表格行不在统计范围内 —— 交付物清单由 §3.1 的测试表表达）"
+            % (title, len(listed), listed[:5]))
 
 
 # --------------------------------------------------------------------------- #
-# 4. 运行时状态：AGENTS.md §1 目标锚 / §7 状态持久化的落盘形状
+# 4. 运行时状态：AGENTS.md 的规范条款 / 状态区的落盘形状
 # --------------------------------------------------------------------------- #
 #
 # 上面三节守护的是「文档里的数字与代码对得上」。这一节守的是**规范本身**：
-# `AGENTS.md` 里有两条只靠自觉执行的条款 ——
-#   * §1「把用户原话目标与验收条件逐条写进 `PROGRESS.md` 的 `objective:` / `accept:`」；
-#   * §2「落盘前自检：`objective` 非空；`accept` 条数 == 验收条数」。
-# 派单时实测全仓 `grep 'objective|accept:' tests/` 零命中：这两条漏写时没有任何
-# 机械信号，只能靠 Lead 自己发现。下面把它们变成断言。
+# `AGENTS.md` 的条款不产生任何代码，删掉也不会有别的测试变红，只能靠断言钉住。
+#
+# 本测试原先钉的是 `## 1. 目标锚` 一节（要求正文提 `objective` / `accept`）。
+# 现行体例换了：目标 / 验收 / 状态与日志的**流程细节**迁进 `agent-charter` Skill
+# （见 `AGENTS.md` 开头的「与 Skill 分工」与文末「加载条件」一节），`AGENTS.md`
+# 自身只留八条行为原则 + 加载条件 + 轻量任务与持久化。所以这里改钉新体例的
+# 结构与实质条款 —— 不是放宽：旧断言守「目标锚没被精简掉」，新断言守「八个原则
+# 一个都没少、每节都还有实质条款、Skill 钩子与持久化约定仍在」。
 
-_PROGRESS = os.path.join(_ROOT, "PROGRESS.md")
 _AGENTS = os.path.join(_ROOT, "AGENTS.md")
+
+
+def _progress_path():
+    """本会话状态区文件的路径；找不到返回 ``None``。
+
+    `AGENTS.md` §7 起改为「状态区按会话隔离」：优先取环境变量 `DSH_SESSION_ID`
+    对应的 `<会话标识>_PROGRESS.md`，平台不提供会话标识（或该文件不存在）时
+    才退化为项目根的 `PROGRESS.md`。原来这里写死 `PROGRESS.md`，会话隔离后
+    根目录不再有那个名字，三条断言会一起报「缺少 PROGRESS.md」。
+    """
+    sid = (os.environ.get("DSH_SESSION_ID") or "").strip()
+    if sid:
+        path = os.path.join(_ROOT, sid + "_PROGRESS.md")
+        if os.path.isfile(path):
+            return path
+    path = os.path.join(_ROOT, "PROGRESS.md")
+    return path if os.path.isfile(path) else None
+
 
 #: `objective:` 里出现这些就算没写（模板占位符残留）。
 _PLACEHOLDER_MARKS = ("<>", "TODO")
@@ -600,10 +751,10 @@ def test_progress_md_has_objective():
     只校验 `objective:` **那一行**冒号后的内容：目标是一句话，续行属于格式自由，
     不做限制（`_field_value` 只看行首，续行不会被拼进来）。
     """
-    assert os.path.isfile(_PROGRESS), (
-        "项目根缺少 PROGRESS.md（AGENTS.md §7：状态只放项目根目录）"
-    )
-    text = _read(_PROGRESS)
+    path = _progress_path()
+    if path is None:
+        pytest.skip("项目根没有状态区文件（AGENTS.md §7：状态只放项目根目录）")
+    text = _read(path)
 
     objective = _field_value(text, "objective")
     assert objective is not None, (
@@ -640,10 +791,10 @@ def test_progress_md_has_runtime_state_fields():
     其余字段是自由文本，**不做** `len()` 或迭代断言 —— 例如 `next:` 是单行字符串
     不是列表，按列表处理会写出一条永远红的假守护。
     """
-    assert os.path.isfile(_PROGRESS), (
-        "项目根缺少 PROGRESS.md（AGENTS.md §7：状态只放项目根目录）"
-    )
-    text = _read(_PROGRESS)
+    path = _progress_path()
+    if path is None:
+        pytest.skip("项目根没有状态区文件（AGENTS.md §7：状态只放项目根目录）")
+    text = _read(path)
 
     missing = [f for f in _REQUIRED_STATE_FIELDS if _field_value(text, f) is None]
     assert not missing, (
@@ -666,10 +817,12 @@ def test_progress_md_teammates_entries_have_required_fields():
     少了 `subtask` 就无法判断它在干什么，少了 `id` 就无法对应到具体成员。
 
     团队未启用时 `teammates` 可能是 `[]` / `未启用` / 整段缺失 —— 这些情况直接
-    **通过**，不 skip：本文件第 52 行的 `_SKIP_RANGE` 与 CI 的「收集数 - passed」
-    契约绑定，多一条 skip 就会打破 `验收报告.md` 的跳过口径。
+    **通过**，不 skip：本文件的 `_expected_skips()` 与 CI 的「收集数 - passed」
+    契约绑定，只有登记表里点名的环境性跳过才允许出现在差额里，多一条 skip 就会
+    让 `test_report_test_count_matches_collection` 红。
     """
-    text = _read(_PROGRESS) if os.path.isfile(_PROGRESS) else ""
+    path = _progress_path()
+    text = _read(path) if path else ""
     entries, _empty = _teammate_entries(text)
     if not entries:
         return  # 团队未启用 / 空列表：无事可校验
@@ -686,32 +839,101 @@ def test_progress_md_teammates_entries_have_required_fields():
     )
 
 
-def test_agents_md_keeps_goal_anchor_section():
-    """`AGENTS.md` 必须保留 §1「目标锚」二级标题，且正文同时提到 objective / accept。
+def test_agents_md_keeps_principles_and_skill_hooks():
+    """`AGENTS.md` 必须保留八条原则、Skill 加载条件与轻量持久化约定。
 
-    目的：`AGENTS.md` 会随会话反复精简（本仓已删掉过 `task:` 字段、收紧过轮询
-    阈值）。精简时最容易顺手删掉的就是「目标锚」这一节 —— 它不产生任何代码，
-    删了也没有别的测试会红。这里钉住标题号与两个关键词：删节、改号、或把
-    `objective`/`accept` 两个词从正文里拿掉，都会立刻红。
+    目的：`AGENTS.md` 会随会话反复精简（本仓已删掉过 `task:` 字段、把「目标锚 /
+    状态持久化」的流程细节迁进 `agent-charter` Skill）。精简时最容易顺手删掉的
+    就是这些不产生代码、删了也没有别的测试会红的条款。这里钉住三件事：
 
-    只认标题前缀 `## 1. 目标锚`（后面允许带括注，如「（第一优先）」），
-    不要求逐字相等。
+    1. 八个 `## 原则N：` 二级标题**按序齐全**，且每节正文非空 —— 少一条原则、
+       或把一节掏空成只剩标题，立刻红；
+    2. `agent-charter` Skill 的加载条件一节仍在 —— 流程细节迁进 Skill 后，这个
+       钩子是「该加载 Skill 时怎么知道」的唯一入口，不能连钩子一起精简掉；
+    3. `## 轻量任务与持久化` 一节仍在，且仍交代「状态文件」「会话标识」——
+       状态区怎么命名、凭什么隔离，全靠这两句。
+
+    另外抽查几条**实质条款**仍在（不止标题在）：原则三的 `git commit` /
+    `git push` 禁令、原则五的「不把未实际运行的检查写成通过」「不删除或禁用
+    测试」「不缩小断言」「未验证」、原则七的「验收通过」。只查关键词，不查措辞
+    —— 措辞可以改，条款不能消失。
     """
     assert os.path.isfile(_AGENTS), "项目根缺少 AGENTS.md（团队运行规范）"
     lines = _read(_AGENTS).splitlines()
 
-    start = next(
-        (i for i, line in enumerate(lines) if re.match(r"^##\s+1\.\s*目标锚", line)), -1
+    # 1. 八条原则：标题按序齐全 + 每节正文非空。
+    heads = [i for i, line in enumerate(lines) if re.match(r"^##\s+原则[一二三四五六七八]", line)]
+    titles = [lines[i] for i in heads]
+    assert len(heads) == 8, (
+        "AGENTS.md 里应有 8 条「## 原则N：」二级标题，实际找到 %d 条：%s"
+        % (len(heads), titles)
     )
-    assert start >= 0, (
-        "AGENTS.md 里找不到二级标题 `## 1. 目标锚`（被删掉或被改号了？"
-        "目标锚是 AGENTS.md 的第一优先级条款，不能随精简丢掉）"
+    order = [re.match(r"^##\s+(原则[一二三四五六七八])", t).group(1) for t in titles]
+    assert order == ["原则%s" % c for c in "一二三四五六七八"], (
+        "AGENTS.md 的八条原则顺序被打乱或改号了：%s" % order
+    )
+    for idx, start in enumerate(heads):
+        end = heads[idx + 1] if idx + 1 < len(heads) else next(
+            (i for i in range(start + 1, len(lines))
+             if lines[i].startswith("## ") and i not in heads),
+            len(lines),
+        )
+        body = "\n".join(lines[start + 1:end]).strip()
+        assert body, "AGENTS.md 的「%s」一节只剩标题，正文被掏空了" % titles[idx]
+
+    # 2. `agent-charter` Skill 的加载条件仍是显式一节（目标锚等流程细节的迁移入口）。
+    skill = next(
+        (i for i, line in enumerate(lines)
+         if re.match(r"^##\s+`?agent-charter`?\s*Skill", line)), -1
+    )
+    assert skill >= 0, (
+        "AGENTS.md 里找不到 `agent-charter` Skill 的加载条件一节：流程细节迁进 Skill "
+        "后，这一节是「什么时候该加载」的唯一入口，不能随精简丢掉"
     )
 
-    end = next(
-        (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
-        len(lines),
+    # 3. 轻量任务与持久化：仍交代状态文件与会话标识。
+    light = next(
+        (i for i, line in enumerate(lines) if re.match(r"^##\s+轻量任务与持久化", line)), -1
     )
-    body = "\n".join(lines[start + 1:end])
-    assert "objective" in body, "AGENTS.md §1「目标锚」正文里不再提 `objective`"
-    assert "accept" in body, "AGENTS.md §1「目标锚」正文里不再提 `accept`"
+    assert light >= 0, "AGENTS.md 里找不到「## 轻量任务与持久化」一节"
+    light_end = next(
+        (i for i in range(light + 1, len(lines)) if lines[i].startswith("## ")), len(lines),
+    )
+    light_body = "\n".join(lines[light + 1:light_end])
+    for word in ("状态文件", "会话标识"):
+        assert word in light_body, (
+            "AGENTS.md「轻量任务与持久化」一节的正文里不再提「%s」：状态区怎么命名、"
+            "凭什么隔离，全靠这段说明" % word
+        )
+
+    # 4. 实质条款抽查：只查关键词，不查措辞。
+    def section(prefix: str) -> str:
+        start = next(
+            (i for i, line in enumerate(lines) if re.match(r"^##\s+" + prefix, line)), -1
+        )
+        assert start >= 0, "AGENTS.md 里找不到「## %s…」一节" % prefix
+        end = next(
+            (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines),
+        )
+        return "\n".join(lines[start + 1:end])
+
+    safety = section("原则三")
+    for word in ("git commit", "git push"):
+        assert word in safety, (
+            "AGENTS.md 原则三「安全与边界默认收紧」里不再提 `%s`：未经明确要求不得执行 "
+            "Git 写入，这条禁令不能随精简丢掉" % word
+        )
+
+    verify = section("原则五")
+    for word in ("不把未实际运行的检查写成通过", "不删除或禁用测试",
+                 "不缩小断言", "未验证"):
+        assert word in verify, (
+            "AGENTS.md 原则五「测试与验证不可协商」里不再提「%s」：这几条是"
+            "「不许为了变绿而放水」的底线" % word
+        )
+
+    accept = section("原则七")
+    assert "验收通过" in accept, (
+        "AGENTS.md 原则七「用户保留验收权」里不再提「验收通过」：Agent 不得替用户"
+        "或独立验证者宣布验收通过"
+    )

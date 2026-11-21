@@ -248,7 +248,7 @@ class TestWalrusPlacement:
 
     def test_detector_accepts_dict_literal_walrus(self):
         """对照的另一半：dict 字面量里的 walrus 不该被误报。"""
-        ok = "def run(_d):\n return {'b':(_f0:=1),'c':_f0}"
+        ok = "def run(_d,tables=None):\n return {'b':(_f0:=1),'c':_f0}"
         assert _assignments_in_lambda(ok) == []
 
 

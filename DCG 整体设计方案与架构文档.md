@@ -46,7 +46,7 @@ DCG 是运行时代码生成器：转换逻辑写在 schema 里（取值、路�
 
 ```python
 # dcg: V2_CAP
-def run(_d):
+def run(_d,tables=None):
  _o=[]
  _c=_o.append
  for R in _d:
@@ -541,7 +541,7 @@ def _ad(a, b):
 | `$filter` 的布尔域节点 | `[v for v in arr if _tru(_gt(v,1))]` | `[v for v in arr if _gt(v,1)]` | 1.43×（`_gt` 只产 `True`/`False`/`undefined`，`_tru` 对这三者恒等） |
 | 无中间容器的输出 | `for R in _d: _c([R[0],R[2]])` + `[r[i] for r in _o]` | `{'a':[r[0] for r in _d],'c':[r[2] for r in _d]}` | 行容器一进一出占 41% |
 
-第一实参在 build 期证不出是数组（根元组下标、路径链）时，推导式源头套一层 `_as_list(...)` 做运行期单值提升；上表收益是微基准口径，多这一层约 0.06 µs/行，协议口径复测见验收报告 §5.1（`hires_map` 1.30×、`hires_filter` 1.37×）。
+第一实参在 build 期证不出是数组（根元组下标、路径链）时，推导式源头套一层 `_as_list(...)` 做运行期单值提升；上表收益是微基准口径，多这一层约 0.06 µs/行，协议口径复测见验收报告 §5.1（`hires_map` 1.31×、`hires_filter` 1.31×）。
 
 `_tru` 省略的判据是白名单（`_bool_valued()`）：只放行比较/`in`/`and`/`or`/`not`/`$exists`/`$boolean`/`$contains`，以及两支都是布尔的三元。`$count(x)`、`'a'`、`1` 这类值域含其他真值的表达式**一律保留 `_tru`**。`dcg/runtime.py` 的哨兵类定义处（`_Undef.__bool__` 返回 `False`）保证：对 `True`/`False`/`undefined` 三种结果，`if x` 与 `if _tru(x)` 等价；判据本身不改。`$reduce`（累加语义）与 `$sort` 带比较器无法展成推导式，保持 helper 调用。
 
@@ -844,15 +844,15 @@ input.source → 槽位绑定 → output.before → output.where
 
 ## 9. 公开 API
 
-### 9.1 顶层公开面 —— 12 个符号（与《DCG 接口实现细节文档》§5 完全一致）
+### 9.1 顶层公开面 —— 13 个符号（12 个契约符号 + `__version__`，与《DCG 接口实现细节文档》§5 完全一致）
 
 ```python
 __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
            "compile_expr", "Unsupported", "Registry",
-           "Table", "prepare", "bind", "specs_of"]
+           "Table", "prepare", "bind", "specs_of", "__version__"]
 ```
 
-真实签名表（12 个符号的完整签名与说明）见 `DCG 接口实现细节文档.md` §5.1，本文件不重复；`Registry` 的 8 个成员语义见接口 §3.1。
+真实签名表（12 个契约符号的完整签名与说明）见 `DCG 接口实现细节文档.md` §5.1，本文件不重复；`Registry` 的 8 个成员语义见接口 §3.1。`__version__` 在 `__all__` 里但不属契约符号：它没有语义条款，只是包版本标注与 manifest `generator_version` 的数据来源（接口文档 §5.1 末段）。
 
 后四个符号是 2.2.3 表连接（`$lookup`）的运行期面，成员语义见接口文档 §5.4 与 [DCG Join 能力设计.md](<DCG Join 能力设计.md>)。
 
@@ -895,6 +895,7 @@ Schema 的顶层四块、输出形态、取值三键、嵌套规则与硬规则�
 | 16 | undefined 哨兵用运行期单例，不自建字面量 | 整数字面量会被小整数缓存劫持，把合法 0 判成 undefined（静默错值）；单例体积由运行期 helper 模块承担 |
 | 17 | 产物取 helper 走运行期 helper 模块的显式导入，按需才发 | 默认产物零 import；helper 与哨兵只有一份实现，不会漂移 |
 | 18 | 扩展点分三类、按「粒度 + 生效时机」切分（§7.6） | 逐行（`Registry`）/ 整批（`output.before`、`after`）/ 就地注入（反引号、`py{}`）解决的是三种不同问题；混用会得到「能编译但跑不对」的配置，所以必须并排写清三者各自的定义处、产物形态与约束 |
+| 19 | 基准数值只取自 CI 跑次 | 本机噪声与负载不可控（见 `evidence/perf_methodology.md` §1）；CI 跑次是中立机器、跨跑次可追溯，产物 `perf_protocol_ci.json` 带 `run_id` 与 UTC `generated_at`；本机 `evidence/bench_run.py` 只作开发自查（`provenance.source` = `local-provisional`），口径见 `evidence/perf_methodology.md` §5 |
 
 > **已否决**：运行期 `compile()` 到内存（#1）· 优化 build 时间（#4）· dataclass/类层次（#5）· 「裸标识符一律不是字段」（#7）· 随机模块名（#10）· 自创第二套 DSL / 语言层沙箱（#11）· 两套路径解析（#14）· 段内裸名一律报错（#15）· 每产物内联 helper 源码（#17）· 只留一条「任意 Python」出口（#18）
 

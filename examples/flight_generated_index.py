@@ -1,4 +1,4 @@
-def run(_d):
+def run(_d,tables=None):
  _d=_d['index']
  _o=[]
  _c=_o.append

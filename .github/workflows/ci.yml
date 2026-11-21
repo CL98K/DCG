@@ -285,6 +285,110 @@ jobs:
           cat accept.log
           exit $rc
 
+  # 跨平台 pytest：上面 `test` job 只跑 ubuntu-latest，于是仓库里一批 Windows /
+  # macOS 专属行为**从未在 CI 上验证过**：BOM 容忍、CRLF/LF、UTF-8 可解码、路径
+  # 分隔符（`os.sep` 归一、`relpath` 转换）、打包数据里的 `*.pyd` / `*.so`，以及
+  # `dcg/_accel/__init__.py:157` 那条 `sys.platform == "darwin"` 分支。
+  #
+  # 为什么 `accel` job 抵不了这件事：它确实覆盖 4 个平台，但只做 Rust 构建 +
+  # 导入 + 导出集合断言，**一次 pytest 都没跑**。平台换了，测试代码没被执行过。
+  #
+  # 为什么不并进 `test` 的矩阵：那里 8 个 Python 版本验的是「解释器版本覆盖」，
+  # 与平台是两个正交维度；相乘就是 8×N 次全量安装与运行，成本翻倍而收益重复
+  # （换行/编码/路径/二进制加载这类问题，一个解释器版本就足以暴露）。
+  # 版本覆盖仍由 `test`（3.8–3.15）负责，这里只负责平台覆盖。
+  #
+  # 为什么只用 3.13：
+  #   * `macos-latest` 是 arm64，`actions/python-versions` 在 darwin/arm64 上的
+  #     3.8 预编译产物只到 3.8.10（见上面 `accel` 的说明），3.8/3.9 在这条腿上
+  #     装不稳；硬装也不是我们要验的那条路。
+  #   * `tests/test_jx_conformance.py` 的「官方实现交叉校验」要能 import `jsonata`，
+  #     而提供 `Jsonata` 类的发行版（`jsonata-python` 0.6.3+）`requires-python >=3.10`。
+  test-cross-os:
+    name: cross-os (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # 全量套件在 Windows runner 上明显慢于 ubuntu（进程启动 + 实时杀毒扫描），
+    # 给足余量但设上限，避免 runner 卡死时白占默认的 6 小时。
+    timeout-minutes: 30
+    strategy:
+      # 两个平台红一个不能遮住另一个：失败信息里平台名是唯一定位信息。
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          allow-prereleases: false
+
+      # 与 `test` job 走同一条安装路径（`pip install -e .`），但测试依赖单独装：
+      # pyproject.toml 的 `dev` extra 写的是 `jsonata>=0.7`，而 PyPI 上 `jsonata`
+      # 这个发行名只发到 0.2.5（0.7.x 属于另一个发行名 `jsonata-python`），
+      # 所以 `pip install -e .[dev]` 在这里必然解析失败。直接装 `jsonata-python`：
+      # 它安装的顶层模块名就是 `jsonata`，正是 `pytest.importorskip("jsonata")` 要的。
+      # 装成 0.2.x 的 `jsonata` 反而更糟：那个版本没有 `Jsonata` 类，
+      # 会把一条「跳过」变成一条「红」。
+      - name: install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pytest>=7" "jsonata-python>=0.7"
+          python -m pip install -e .
+
+      # 显式 `shell: bash`：GitHub Actions 的默认 shell 在 ubuntu/macos 是 bash、
+      # 在 windows 是 pwsh，同一段脚本在两种 shell 里语法不通用（`set +e`、
+      # `> log 2>&1`、`[ ]`）。统一到 bash 才能让两条腿共用同一段脚本。
+      #
+      # 日志/annotation 的写法与 `test` job 的 pytest step 保持一致（同一套 `rc`
+      # 闸门），理由见那一步的注释：`::error::` 是无条件命令，不加 `rc` 闸门时
+      # 全绿 run 也会产生假红点；而 `if: failure()` 在这里恒假（本步靠 `exit $rc` 报错）。
+      - name: pytest
+        shell: bash
+        run: |
+          set +e
+          python -X utf8 -m pytest -q --tb=short > pytest.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            grep -E '^(FAILED|ERROR|E   )' pytest.log | head -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            head -n 3 pytest.log | while IFS= read -r line; do
+              echo "::error::HEAD $line"
+            done
+            tail -n 15 pytest.log | while IFS= read -r line; do
+              echo "::error::TAIL $line"
+            done
+          fi
+          echo "----- pytest.log -----"
+          cat pytest.log
+          exit $rc
+
+      - name: pytest diagnostics
+        if: always()
+        run: |
+          python -VV
+          python -m pytest --version
+          python -X utf8 -c "import platform,sys;print(platform.platform());print(sys.platform);print(sys.getfilesystemencoding())"
+
+      # 把「这次到底加载没加载入库二进制」摊在日志里：`tests/test_accel_capability.py`
+      # 里多处是 `rt._ACC is None` 就 `skipTest`，加载失败会表现为**跳过**而不是失败，
+      # 于是绿色本身并不说明这条腿真的验到了 accel。这里只发 warning、不设硬门禁
+      # （本机无法验证 macOS arm64 上那两份 .so 能否 dlopen），与 `accel` job 里
+      # `strict_38: false` 那条腿的处理方式一致：没有把握的事只降级告警，不冒充结论。
+      - name: accel load diagnostics
+        if: always()
+        shell: bash
+        run: |
+          python -X utf8 - <<'PY'
+          import dcg.runtime as rt
+          print("_ACC:", rt._ACC)
+          print("_CAP:", sorted(rt._CAP))
+          if rt._ACC is None:
+              print("::warning::入库二进制未加载，accel 相关用例会整体跳过")
+          PY
+
   # 可选 Rust 加速后端（`dcg/_accel`）的三平台构建 + abi3 覆盖断言。
   #
   # 为什么单独一个 job：上面那个 `test` job 从不安装 Rust，所以 `dcg/_accel`

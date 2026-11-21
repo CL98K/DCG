@@ -3464,8 +3464,55 @@ class _Gen:
         hook_names = iter(f"_h{i}" for i in range(len(hook_funcs)))
         if self.trace:
             L.append("TRACE=[]")
+        # =====================================================================
+        # 注入锚点：**本文件最脆弱的结构**，动这段之前先读完这段注释。
+        #
+        # 产物是「先排函数体、再回头塞模块级行」拼出来的：`L` 一开始只有
+        # `def run(...)` 和它的函数体，模块级常量（`_RX0=_rx(...)`、`_SP=`、
+        # `_g=globals()`）和 `py{}` 辅助函数都是**后插入**的。插到哪里全靠三个
+        # 下标：
+        #
+        #   def_at   `def run(...)` 那一行的下标；模块级行一律插在它**之前**。
+        #   pro_at   `$lookup` 槽位绑定（` _T=` / ` _iN=`）的插入点，在 `def run`
+        #            **之后**、`before`/`where` 之前，即**函数体最前面**。
+        #   bind_at  `_local_binds` 的插入点，在 `pro` 之后（`_g=globals()` 之后
+        #            一行起）。
+        #
+        # 任何时刻都必须成立的不变量：
+        #     def_at  <  pro_at  <=  bind_at
+        #
+        # 三个锚点都是「插入点」语义：`L[i:i]=...` 插 n 行会让下标 >= i 的元素
+        # 整体后移 n，所以 **i 之后**的锚点都必须 += n。于是只有两种合法动作：
+        #
+        #   1) 在 `def_at`（或它之前，如 `py_tail`）插 n 行模块级行
+        #      -> def_at / pro_at / bind_at **三个全部** += n（`_at_before_def`）。
+        #   2) 在 `pro_at` 插 n 行函数体行
+        #      -> 只有 `bind_at` += n（`_at_body_head`）。
+        #
+        # 漏平移任何一处，后面就会拿**旧下标**去插，把带一个前导空格的函数体语句
+        # 丢到模块级，产物立刻 `IndentationError: unexpected indent`。这不是假
+        # 设：`_rx_consts`（`$match` 的 `_RX0=`）与 `py{}` 的 `late_blocks` 两处
+        # 都曾漏平移 `pro_at`，导致 `$match`+`$lookup`、`py{}`+`$lookup` 同现时
+        # 100% 编译失败（`tests/test_codegen_insert_order.py` 专门钉这个）。
+        # **新增插入点时必须走下面两个函数，不要直接 `L.insert` / `L[i:i]=`。**
+        def _at_before_def(n):
+            """在 `def run` 之前（或 `def_at` 上）插了 n 行模块级代码。"""
+            nonlocal def_at, pro_at, bind_at
+            def_at += n
+            pro_at += n
+            bind_at += n
+
+        def _at_body_head(n):
+            """在 `pro_at` 插了 n 行函数体代码（`pro`）—— 只影响 `bind_at`。"""
+            nonlocal bind_at
+            bind_at += n
+
         def_at = len(L)
-        L.append("def run(_d):")
+        # 签名**无条件**带 `tables=None`：不含 `$lookup` 的产物也接受第二个参数。
+        # 不含 lookup 时函数体**完全不读** `tables`，也不发 `_SP` / `_dot`，
+        # 因此产物除本行外逐字节不变。调用方不必再按 schema 有无 `$lookup`
+        # 分成两种调用方式。
+        L.append("def run(_d,tables=None):")
         if self.cython:
             L.append(" cdef object _o")
             for s in self.cdef_names(defs, pre):
@@ -3535,13 +3582,13 @@ class _Gen:
         late_blocks = self.pyblocks[emitted_blocks:]
         if late_blocks:
             L[py_tail:py_tail] = late_blocks
-            # 插入点是列表**中部**（`py_tail` 之后还有 `_sh` 等模块级辅助）。
-            bind_at += len(late_blocks)
-            def_at += len(late_blocks)
+            # 插入点是列表**中部**（`py_tail` 之后还有 `_sh` 等模块级辅助），
+            # 但仍在 `def run` 之前 —— 三个锚点一起后移。
+            _at_before_def(len(late_blocks))
             emitted_blocks += len(late_blocks)
         # 正则字面量 -> 模块级常量（见 `rx_const`）：必须在 `def run` **之前**，
         # 否则行循环里每行还是要调一次 `_rx()`。插点必须在 `def_at` 上，
-        # 且要同步 `bind_at`（`_local_binds` 的注入点也在 run 内部）。
+        # 且要同步平移 `pro_at` / `bind_at`（`_at_before_def`）。
         # `finish()` 会追加 `_rx_consts`（dict/rows 的列推导式），所以这里才是
         # 唯一「已齐全」的时刻 —— 与 `lookups` 同一处理方式。
         if self._rx_consts:
@@ -3550,21 +3597,19 @@ class _Gen:
                       for (p, f), n in sorted(self._rx_consts.items(),
                                               key=lambda kv: kv[1])]
             L[def_at:def_at] = consts
-            def_at += len(consts)
-            bind_at += len(consts)
+            _at_before_def(len(consts))
         src = "\n".join(L) + "\n"
         if self.lookups:
-            # 签名与规格表在**字段发射之后**才定：`$lookup` 是在 `finish()` 里
-            # 才被编译到的（`self.lookups` 此时才齐全）。
-            L[def_at] = "def run(_d,tables=None):"
+            # `_SP` 与槽位绑定在**字段发射之后**才定：`$lookup` 是在 `finish()` 里
+            # 才被编译到的（`self.lookups` 此时才齐全）。签名本身已在上面统一发出，
+            # 这里只补「有 `$lookup` 才需要」的部分：规格表常量 + 槽位预处理。
             pro = [" _T=_dot(tables,_SP)"]
             pro += [" _i%d=_T[%r].s%d" % (i, s["table"], i)
                     for i, s in enumerate(self.lookups)]
             L[pro_at:pro_at] = pro
-            bind_at += len(pro)
+            _at_body_head(len(pro))
             L.insert(def_at, "_SP=" + repr(self.lookups))
-            def_at += 1
-            bind_at += 1
+            _at_before_def(1)
             src = "\n".join(L) + "\n"
         # 局部绑定只服务 `run` **函数体**：模块级行（`_RX0=_rx(...)`、`_SP=`、
         # `_hq0=`）里的 helper 名不需要（也不该）在 run 里再绑一次，否则产物会
@@ -3574,7 +3619,11 @@ class _Gen:
         binds = self._local_binds(src[run_head:] if run_head >= 0 else src)
         if binds:
             L.insert(def_at, "_g=globals()")
-            L[bind_at + 1:bind_at + 1] = binds
+            # `_g` 是模块级行（`def run` 之前），插完 `bind_at` 已经后移一行 ——
+            # 而 `binds` 本身紧跟 `_g` 那一行，故用 `bind_at` 而不是 `bind_at+1`：
+            # 不变量 `def_at < pro_at <= bind_at` 由 _at_before_def 维护。
+            _at_before_def(1)
+            L[bind_at:bind_at] = binds
             src = "\n".join(L) + "\n"
         # 反引号段里可以直接写 `PY_SAFE_MODULES` 的模块名（`json.loads($)`、`re.sub(...)`）。
         for mod in _safe_modules_used(src):

@@ -44,3 +44,7 @@ dist/
 
 # pytest 的临时根目录：被删后会在仓库根留下空目录，随系统权限残留，不入库
 pytest-cache-files-*/
+
+# agent-charter 状态区：按规范置项目根、不入 Git（只认这两个后缀，不加宽到 *.md）
+agent-charter-*-PROGRESS.md
+agent-charter-*-PROGRESS_LOG.md
