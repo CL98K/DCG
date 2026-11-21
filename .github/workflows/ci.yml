@@ -67,9 +67,11 @@ env:
 # ---------------------------------------------------------------- 本地拉回
 #
 # 为什么要把 CI 的产物拉回本地：发版机器上没有 macOS，**也没有和 runner 同款的
-# 编译环境**。`dcg/_accel/` 里入库的 4 个二进制必须与「CI 亲手构建、亲手在
-# Python 3.8 与 3.15 上加载过」的那一个文件是同一份字节，否则 wheel 里躺的就是
-# 一份没人验证过的产物。
+# 编译环境**。`dcg/_accel/` 里入库的 4 个二进制必须是「CI 亲手构建、亲手在
+# Python 3.8 与 3.15 上加载过」的那一个文件；同源与否由 CI 侧的
+# `dcg/_accel/BUILD_INFO.json` 清单判定（`python build_accel.py --check`），
+# **不是**靠字节相等——同机同源码重建的 sha256 都会差（见 `accel` job 里那两步的
+# 注释）。拉回后顺手比 sha256 只是为了看清「换没换」，不是判据。
 #
 # 前置：`gh auth login`（或 `GH_TOKEN`），以及 `gh` 2.x。
 #
@@ -99,7 +101,7 @@ env:
 #      `_accel-macos-x64.abi3.so`），Linux/Windows 的是 `_accel.abi3.so` /
 #      `_accel.pyd` —— 与 `build_accel.artifact_name()` 完全一致，照名字对齐即可。
 #
-#   5) 覆盖后**必须重跑**这两组，确认改动没有破坏加载与漂移检测：
+#   5) 覆盖后**必须重跑**这两组，确认改动没有破坏加载与清单校验：
 #        python -X utf8 -m pytest tests/test_accel_gate.py tests/test_packaging.py -q
 #        python -X utf8 -m pytest tests/test_sync_contract.py -q
 #      （`test_accel_gate.py` 里有一组断言校验入库二进制的 Mach-O/ELF/PE magic
@@ -566,28 +568,41 @@ jobs:
                   % (missing, extra, SRC, SRC))
           PY
 
-      # 二进制漂移检测（三种结局：两红一黄，硬失败）。
+      # 二进制判据：清单校验（硬失败）+ 漂移报告（仅 warning）。
       #
       # 4 个产物已经入库，但 CI 重建后从不与入库版本比对：Rust 源码改了、产物忘了
       # 提交，测试跑的还是旧二进制，而上面那步只验「能导入、导出集合等于
-      # `accel_matrix.EXPECTED_EXPORTS`」——旧产物同样满足。所以这里比的是
-      # **本平台同名产物**与 `git show HEAD:` 的 sha256。
+      # `accel_matrix.EXPECTED_EXPORTS`」——旧产物同样满足。所以这里必须比对。
       #
-      # 为什么同平台字节不同就一定是「产物没回填」：这只 step 在每台 runner 上只跟
-      # 自己平台的那一份比。同一套源码 + 同一套编译器/链接器参数（`build_accel.py`
-      # 固定）重编译应当字节相同；不同平台之间不比较（早先「跨平台重建不可能字节
-      # 相同，所以只能 warning」的判断是错的——正是拿错了比较对象）。
+      # 但**「逐字节相等」不能当这条判据**（2026-11-22 实测）：同一台机器、同一份
+      # 源码、同一个 rustc 1.99.1，连续两次 `cargo build --release` 产出的
+      # `_accel.dll` 同为 348160 B，sha256 却差 24 字节 —— PE 头的 `TimeDateStamp`
+      # 与 Rich header 由链接器写入，与源码无关。连「同机同源码」都不成立，跨 run
+      # 更是必然不同；拿它当硬门禁只会让每次 CI/发布都红，而红的原因与改动的代码
+      # 无关（CI run 44935931071 就是这样把四个 accel job 全弄红的）。
       #
-      # 三档语义，两条红一条黄：
+      # 于是判据换成分工明确的两步：
+      #
+      #   1) `verify the shipped binary manifest` —— 同源判据，**硬失败**。
+      #      `python build_accel.py --check`（纯 Python，不触发 cargo）比对入库件与
+      #      `dcg/_accel/BUILD_INFO.json` 里的清单：源码指纹、rustc 版本、导出集合、
+      #      大小。清单不符 = 「源码改了、产物没回填」或「产物与源码不同步」，
+      #      annotation 为 `title=accel build info mismatch::`（由脚本自己发）。
+      #
+      #   2) `report build drift (informational)` —— 仅审计，**永不失败**。
+      #      拿 `build accel` 刚产出的文件（同一个文件，不再重建）与 `HEAD` 里的
+      #      入库件各算一次 sha256，把 `fresh=`/`shipped=` 打进日志；只有字节不同时
+      #      才发一条 `title=accel binary drift::` 的 WARNING。它回答「字节层面漂了
+      #      没」，不回答「还同源么」——后者由上一步的清单负责。
+      #
+      # 另有两档 annotation 仍然在：
       #   * `accel artifact missing`（构建后文件不存在）→ ERROR + exit 1。
       #     上面的 `build accel` 本该已经失败；走到这里还缺文件，说明构建根本没
       #     产出，红是正确的。
       #   * `accel artifact untracked`（`git show HEAD:` 失败 = 尚未入库）
       #     → **WARNING + exit 0**。新加平台产物、第一次提交之前的分支上不该红；
-      #     一旦入库，后续任何字节差异都落进下一档。这条**故意不升级**，改它之前
-      #     先想清楚「首提交前的分支全红」是不是你要的。
-      #   * `accel binary drift`（同平台 fresh 与入库件字节不同）→ ERROR + exit 1。
-      #     annotation 文案里直接给可照抄的修复指令。
+      #     一旦入库，同源与否由清单判定。这条**故意不升级**，改它之前先想清楚
+      #     「首提交前的分支全红」是不是你要的。
       #
       # `PYTHONIOENCODING`（CI run 42326765289 实测）：Windows runner 的默认 stdout
       # 编码是 cp1252，下面的 annotation 文案含中文，不设就会在 `print` 处抛
@@ -595,13 +610,26 @@ jobs:
       # 58-74` → 进程 exit 1。早先这一步只该 warning，却因此把整个
       # `accel (windows-latest)` job 弄红，连带 `resolve accel artifact coordinates`
       # 与 `upload accel binary` 全被 skip，那一轮少了 `accel-windows-x64` 产物。
-      # 现在它本来就该因 missing/drift 失败，但**失败必须是语义决定的**：要么因
-      # 漂移而红，要么绿，**绝不能因为编码问题而红**——否则红的原因不可信，真漂移
-      # 会被当成「又是那个编码坑」被忽略。
+      # 现在第 2 步本来**只该发 warning**，更绝不能因为编码问题而红——否则红的
+      # 原因不可信，真漂移会被当成「又是那个编码坑」被忽略。两步都设。
       # 用 step 级 `env` 而不是在 Python 里 `sys.stdout.reconfigure()`：`env` 覆盖
       # 该 step 的全部子进程（含 `python build_accel.py` 与第三方库的打印），
       # `reconfigure` 只管当前进程且一旦有代码提前缓存 `sys.stdout` 就失效。
-      - name: fail when the shipped binary drifts from a fresh build
+      - name: verify the shipped binary manifest
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -euo pipefail
+          python build_accel.py --check
+          python -c "import build_accel; print('source=%s' % build_accel.source_fingerprint()[:16])"
+
+      # 上一步判「同源」，这一步只看「字节漂了没」，**永不失败**。
+      # 不在这里再跑一次 `python build_accel.py`：上一次 `build accel` 产出的文件
+      # 就是这一步要审计的 fresh，也是下面 `upload accel binary` 要交出去的那一个。
+      # 二次重建会让上传件与上一步 `--check` 验过的文件不是同一个，凭空多一个
+      # 「清单通过的文件被后续构建覆盖」的破口。
+      - name: report build drift (informational)
         shell: bash
         env:
           PYTHONIOENCODING: utf-8
@@ -617,7 +645,7 @@ jobs:
 
           name = build_accel.artifact_name()
           rel = "dcg/_accel/" + name
-          # 分支 1/3：构建后文件不存在 = 构建没产出，红。
+          # 分支 1/2：构建后文件不存在 = 构建没产出，红（这条与字节无关）。
           if not os.path.isfile(rel):
               print("::error title=accel artifact missing::%s 构建后不存在；"
                     "`build accel` 这步本该已经失败，请先看它的日志" % rel)
@@ -627,21 +655,20 @@ jobs:
               old = subprocess.run(["git", "show", "HEAD:" + rel],
                                    capture_output=True, check=True).stdout
           except subprocess.CalledProcessError:
-              # 分支 2/3：尚未入库 = 首次引入该平台产物，黄，不阻断。
+              # 尚未入库 = 首次引入该平台产物，黄，不阻断。
               print("::warning title=accel artifact untracked::%s 尚未入库；"
                     "首次提交前的分支上不算漂移" % rel)
               sys.exit(0)
           shipped = hashlib.sha256(old).hexdigest()
           print("%s fresh=%s shipped=%s" % (name, fresh[:16], shipped[:16]))
-          # 分支 3/3：同平台 fresh 与入库件字节不同 = 源码改了产物没回填，红。
+          # 分支 2/2：字节不同 = 只记一条 warning，**不 exit 1**。
           if fresh != shipped:
-              print("::error title=accel binary drift::%s 与入库版本字节不同（本平台"
-                    " fresh 与 HEAD 比，不存在跨平台差异）。修复：改了 "
-                    "dcg/_accel/src/*.rs 就必须在**本机同平台**重新构建，并把 "
-                    "dcg/_accel/%s 与源码一起提交；纯文档/测试改动不该触发这条，"
-                    "若确实没改 Rust 却被触发，说明入库产物与当前源码不同步，同样"
-                    "需要重建回填。" % (rel, name))
-              sys.exit(1)
+              print("::warning title=accel binary drift::%s 与入库件字节不同"
+                    "（fresh=%s shipped=%s）。链接器写入了不可复现的时间戳/路径"
+                    "信息，跨 run 字节不同是常态；同源判据由上一步的 BUILD_INFO "
+                    "清单负责，这一步只记录字节层面的漂移，不阻断。"
+                    % (rel, fresh[:16], shipped[:16]))
+          sys.exit(0)
           PY
 
       # 四个平台都上传本平台产物（早先只传 macOS）。

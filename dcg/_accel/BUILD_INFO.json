@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "source_fingerprint": "ea0bc874a5da8c0372b17697650e2edcb5c81bb6",
+  "rust_version": null,
+  "artifacts": {
+    "_accel-macos-arm64.abi3.so": "8872c912307210f3989b11df8d70c53128aa2b88c817a9da962e89198c960096",
+    "_accel-macos-x64.abi3.so": "2f767e3df8ad3088ce8ef55ff040d841fb6f07fa4d8bcd7916152b7b61965449",
+    "_accel.abi3.so": "dd04a054986f462bb1020abb068c9821673e690a21434e7f25b2d2cc41845fd2",
+    "_accel.pyd": "ec2616506eab43c5057f02189338cb4c004277460e3b01b74a59317e365115c7"
+  },
+  "note": "这四个产物建于 2026-11-08（a12cbd7），当时的 rustc 版本未记录；字节不可跨工具链复现，故以源码指纹 + 产物 sha256 作为同源判据。"
+}

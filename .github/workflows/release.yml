@@ -318,16 +318,23 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------- 3. verify-shipped
-  # ②B 的承诺是「入库件 = CI 亲手构建件」。ci.yml 的漂移检查只发 warning，且跑在
-  # PR/分支上；这里是**发布前的最后一道清点**：把四个平台刚构建出来的字节与仓库里
-  # 入库的同一文件做 sha256 全等比对，任何一处不等就不许发。
+  # ②B 的承诺是「入库件 = CI 亲手构建件」。这里是**发布前的最后一道清点**，判两件事：
   #
-  # 为什么这里可以要求「全等」而 ci.yml 只敢 warning：跨平台重建本就不可能字节相同
-  # （编译器版本不同），但这里的 fresh 与 shipped 是**同一个平台上、同一条命令**的
-  # 产物；不等只可能是「源码改了但产物没重新提交」或「构建环境漂了」，
-  # 两种都不该带着发布出去。
+  #   1) 同源：`dcg/_accel/BUILD_INFO.json` 清单与当前源码树一致（
+  #      `python build_accel.py --check`，纯 Python，不触发 cargo）。清单不符 =
+  #      「源码改了、产物没回填」或「构建环境漂了」，两者都不该带着发布出去 ——
+  #      这是**硬失败**。
+  #   2) 覆盖：四个平台的 artifact 都在、仓库里也都有对应入库文件（`seen == 4`）。
+  #      缺一个平台等于发出去的 wheel 在那一平台上没有可加载的扩展 —— 同样
+  #      **硬失败**。
+  #
+  # 为什么**不**比「字节全等」（2026-11-22 实测）：同一台机器、同一份源码、同一个
+  # rustc 1.99.1，连续两次 `cargo build --release` 产出的 `_accel.dll` 同为 348160 B，
+  # sha256 却差 24 字节 —— PE 头 `TimeDateStamp` 与 Rich header 由链接器写入，与源码
+  # 无关。既然「同一个平台上、同一条命令」也不保证字节相同，字节比对就只能当审计
+  # 信号（`title=accel binary drift::` 的 WARNING），不能当发布闸门。
   verify-shipped:
-    name: verify-shipped（fresh == shipped）
+    name: verify-shipped（BUILD_INFO 清单 + 四 artifact 覆盖）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [gate, build-accel]
@@ -351,10 +358,15 @@ jobs:
           path: _tmp/accel
           merge-multiple: false
 
-      - name: compare fresh vs shipped sha256
+      - name: verify build info manifest and artifact coverage
         shell: bash
         run: |
           set -euo pipefail
+          # 第一步：同源判据（硬失败）。`--check` 是纯 Python，不需要 cargo；
+          # annotation 由脚本自己发（`title=accel build info mismatch::`）。
+          python build_accel.py --check
+          python -c "import build_accel; print('source=%s' % build_accel.source_fingerprint()[:16])"
+          # 第二步：覆盖性清点（硬失败）+ 字节漂移（仅 warning）。
           python - <<'PY'
           import hashlib
           import os
@@ -381,7 +393,7 @@ jobs:
               # 一个 `dcg/_accel/x.so` 时，产物里可能只剩裸文件名 `x.so`，也可能保留
               # `dcg/_accel/` 层级。这里**不写死层级** —— 先试规范路径，找不到就按
               # 文件名递归找，并把实际相对路径打进日志。写死层级会让这一步在归档根
-              # 变化时假红，而这一步的全部意义是「比字节」。
+              # 变化时假红，而这一步的意义是「清点四个平台在不在」。
               canonical = os.path.join(artifact_dir, "dcg", "_accel", name)
               if os.path.isfile(canonical):
                   return canonical
@@ -390,7 +402,8 @@ jobs:
                       return os.path.join(root, name)
               return None
 
-          bad = []
+          bad = []       # 硬失败：覆盖缺失
+          drift = []     # 仅 warning：字节不同
           seen = 0
           for plat, arch, name in targets:
               artifact_dir = os.path.join("_tmp", "accel",
@@ -410,17 +423,25 @@ jobs:
               print("%s fresh=%s shipped=%s  (artifact 内路径 %s)"
                     % (name, fresh[:16], shipped[:16],
                        os.path.relpath(fresh_path, artifact_dir)))
+              # 字节不同只是审计信号，不进 bad：见 job 头注释的 24 字节实测。
               if fresh != shipped:
-                  bad.append("%s: 新构建件与入库件字节不同（fresh=%s shipped=%s）"
-                             % (name, fresh, shipped))
+                  drift.append("%s: 新构建件与入库件字节不同（fresh=%s shipped=%s）"
+                               % (name, fresh[:16], shipped[:16]))
 
+          # 覆盖性才是发布闸门：四个平台必须都在场。
           if seen != 4:
-              bad.append("只比对了 %d/4 个平台，缺的那几个没有参与发布前的清点" % seen)
+              bad.append("只清点到 %d/4 个平台，缺的那几个发出去的 wheel 在对应平台上"
+                         "没有可加载的扩展" % seen)
           if bad:
               for line in bad:
-                  print("::error title=accel binary mismatch::%s" % line)
+                  print("::error title=accel artifact mismatch::%s" % line)
               sys.exit(1)
-          print("四个平台的构建件与入库件 sha256 全等：入库件就是 CI 亲手构建的那一份")
+          for line in drift:
+              print("::warning title=accel binary drift::%s —— 链接器写入了不可复现的"
+                    "时间戳/路径信息，字节不同是常态；同源由 BUILD_INFO 清单判定"
+                    % line)
+          print("四平台 artifact 覆盖齐全（%d/4），入库件与源码树同源（BUILD_INFO "
+                "清单通过）" % seen)
           PY
 
   # ---------------------------------------------------------------- 4. package
@@ -733,9 +754,10 @@ jobs:
               "",
               summary,
               "",
-              "本流水线自身另外跑过：四平台重建（`build-accel`）、新构建件与入库件的",
-              "sha256 全等（`verify-shipped`）、`twine check`（`package`）、三平台装",
-              "wheel 冒烟（`smoke`）。任何一环红，这一步根本不会被执行。",
+              "本流水线自身另外跑过：四平台重建（`build-accel`）、入库件与源码树同源",
+              "的 `BUILD_INFO.json` 清单校验（`verify-shipped`，字节漂移只记 warning）、",
+              "`twine check`（`package`）、三平台装 wheel 冒烟（`smoke`）。任何一环红，",
+              "这一步根本不会被执行。",
               "",
               "## 附件",
               "",

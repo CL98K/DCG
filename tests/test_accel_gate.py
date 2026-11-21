@@ -1145,7 +1145,21 @@ class TestDarwinBranchOnAnyHost(unittest.TestCase):
 
 
 class TestCIDriftCheck(unittest.TestCase):
-    """Q-13：CI 必须拦住「源码改了、入库二进制没重建」。"""
+    """Q-13：CI 必须拦住「源码改了、入库二进制没重建」，但**不靠字节相等**。
+
+    2026-11-22 实测：同一台机器、同一份源码、同一个 rustc 1.99.1，连续两次
+    `cargo build --release` 产出的 `_accel.dll` 同为 348160 B，sha256 却差 24 字节
+    —— PE 头 `TimeDateStamp` 与 Rich header 由链接器写入，与源码无关。所以
+    「字节相等」不能作同源判据，**同机都不成立**（CI run 44935931071 就是这样把
+    四个 accel job 全弄红的）。
+
+    新判据分工：
+      * 同源：`dcg/_accel/BUILD_INFO.json` 清单 + `python build_accel.py --check`
+        → 硬失败（annotation `title=accel build info mismatch::`）。
+      * 字节：只发 `title=accel binary drift::` 的 WARNING，永不失败。
+      * 覆盖/存在：`accel artifact missing` 仍 ERROR + exit 1；
+        `accel artifact untracked` 仍 WARNING + exit 0。
+    """
 
     ROOT = Path(__file__).resolve().parents[1]
 
@@ -1163,6 +1177,10 @@ class TestCIDriftCheck(unittest.TestCase):
 
     def _ci(self):
         return (self.ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    def _release(self):
+        return (self.ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8")
 
     def _script(self, body):
         """切出漂移检查那一步的 Python 源码（heredoc 内部，不含首尾定界行）。
@@ -1209,16 +1227,45 @@ class TestCIDriftCheck(unittest.TestCase):
             end = ends[0]
         return "\n".join(lines[start:end])
 
-    # ---- 三档语义，逐档钉住 ------------------------------------------------
+    # ---- 判据一：同源 = 清单校验（硬失败） ---------------------------------
 
-    def test_ci_compares_fresh_build_hash_with_the_shipped_file(self):
-        """基座：必须真的对「fresh 构建」和「入库件」两边都做 sha256。"""
-        script = self._script(self._ci())
-        self.assertIn("hashlib.sha256", script, "CI 没有对产物做任何哈希校验")
-        self.assertIn('"HEAD:" + rel', script,
-                      "没有拿 `git show HEAD:` 取入库件，就无从比较 fresh 与入库版本")
-        self.assertIn('print("%s fresh=%s shipped=%s"', script,
-                      "审计行 fresh/shipped 摘要被删了，漂移日志将无法自证比的是哪两个字节")
+    def test_ci_runs_the_build_info_manifest_check(self):
+        """同源判据是 `python build_accel.py --check`，**不是**字节相等。
+
+        旧用例（`test_ci_compares_fresh_build_hash_with_the_shipped_file`）钉的是
+        「对 fresh 与 `git show HEAD:` 两边都做 sha256，不等就红」。那条判据在**同一
+        台机器**上都不成立（见类 docstring 的 24 字节实测），已整体反向替换：现在的
+        同源判据是 `dcg/_accel/BUILD_INFO.json` 清单 —— `--check` 纯 Python、不触发
+        cargo，比对源码指纹 / rustc 版本 / 导出集合 / 大小。
+        """
+        body = self._ci()
+        # 必须是一条**被执行的行**，不能只是注释里提到 `--check`：注释留在文件里
+        # 但命令被删掉时，只要断言整个文件文本，测试照样绿（负控实测抓到过）。
+        commands = [line.strip() for line in body.splitlines()
+                    if line.strip() and not line.strip().startswith("#")]
+        self.assertIn("python build_accel.py --check", commands,
+                      "ci.yml 没有真正执行 `python build_accel.py --check`（只出现在"
+                      "注释里不算）：同源判据整个缺失，源码改了而产物没回填会一路混到发版")
+        self.assertIn("build_accel.source_fingerprint()", body,
+                      "审计行没有打印源码指纹，清单不符时看不出是哪一侧变了")
+        self.assertIn("PYTHONIOENCODING: utf-8", body,
+                      "两个新步骤都要设 PYTHONIOENCODING，否则 Windows runner 上中文"
+                      " annotation 会抛 UnicodeEncodeError 把本该只警告的步骤弄红")
+
+    def test_ci_byte_equality_is_no_longer_the_verdict(self):
+        """「与入库版本字节不同」这句判词必须从 ci.yml 里消失。
+
+        旧文案把「字节不同」直接定性成「本平台产物没回填（不存在跨平台差异）」并
+        exit 1。24 字节实测证明该归因错误：字节不同也可能只是链接器写了新的
+        `TimeDateStamp`/Rich header。保留这句文案等于留着一条会误红的注释。
+        """
+        body = self._ci()
+        self.assertNotIn("与入库版本字节不同", body,
+                         "ci.yml 仍把「字节不同」定性成产物没回填；24 字节实测已推翻"
+                         "该归因，判词应换成「链接器写入了不可复现的时间戳/路径信息」")
+        self.assertNotIn("不存在跨平台差异）", body,
+                         "旧文案「本平台 fresh 与 HEAD 比，不存在跨平台差异」还在 ——"
+                         "同机都不相同，这句话本身就是错的")
 
     def test_missing_artifact_is_a_hard_failure(self):
         """缺文件 = `build accel` 没产出，必须 ERROR + exit 1，不能只黄一下。"""
@@ -1251,45 +1298,112 @@ class TestCIDriftCheck(unittest.TestCase):
         self.assertNotIn("::error", window,
                          "untracked 分支出现 ::error，annotation 级别与 exit code 不一致")
 
-    def test_drift_is_a_hard_failure(self):
-        """同平台 fresh 与入库件字节不同 = 产物没回填，必须 ERROR + exit 1。
+    def test_drift_is_only_a_warning(self):
+        """字节不同 = 只发 WARNING + exit 0，**绝不再硬失败**。
 
-        旧断言是：
-            self.assertNotIn("sys.exit(1)", drift.split("PY")[0],
-                             "跨平台二进制不可能字节相同，漂移不能硬失败")
-        它错在两处，现在**有意**换成反方向的断言：
+        这条是旧用例 `test_drift_is_a_hard_failure` 的**反向替换**（旧断言要求
+        `::error` + `sys.exit(1)` + 不许出现 `::warning`）。反过来的理由：
 
-        1. 比较对象错了。这一步在每台 runner 上只把**本平台**的 fresh 产物与
-           `git show HEAD:` 里的**同一个**文件比，从不跨平台比。同平台、同源码、
-           `build_accel.py` 固定的编译/链接参数下，重编译应当字节相同；不同则
-           只能是「源码改了、入库产物没重建」或「产物与源码不同步」。
-        2. 语义要求变了（用户定案 ②B）：4 个预编译二进制继续入库，所以必须靠 CI
-           逼每次改 Rust 都回填产物。只发 warning 的检查在绿着的 CI 里没人看，
-           等于没有检查。
+        1. 24 字节实测（类 docstring）：同机、同源码、同 rustc 连续两次构建，
+           `_accel.dll` 同为 348160 B、sha256 差 24 字节（PE `TimeDateStamp` +
+           Rich header）。字节相等在同机都不成立，拿它当硬门禁只会让每次 CI/发布
+           都红，而红的原因与改动的代码无关（CI run 44935931071 四平台全红）。
+        2. 同源与否改由 `BUILD_INFO.json` 清单判定（上一条用例已钉住）。清单是
+           语义判据，不受链接器时间戳影响。
+        3. 审计价值保留：`fresh=`/`shipped=` 摘要行必须还在，日志要能自证比的是
+           哪两个字节。
         """
         script = self._script(self._ci())
         drift = self._branch(script, self.DRIFT, None, "drift")
-        self.assertIn("::error", drift,
-                      "漂移仍只发 ::warning：绿着的 job 里 warning 等于没有检查，"
-                      "源码改了而产物没回填会一路混到发版")
-        self.assertIn("sys.exit(1)", drift,
-                      "漂移分支没有 exit 1，硬失败形同虚设")
-        self.assertNotIn("::warning", drift,
-                         "漂移分支残留 ::warning，annotation 级别与 exit code 不一致")
-        self.assertIn("dcg/_accel/src/*.rs", drift,
-                      "漂移文案没点出触发源（Rust 源码），看日志的人不知道该改什么")
-        self.assertIn("重新构建", drift,
-                      "漂移文案没有「重新构建」这个可照抄的修复动作")
-        self.assertIn("提交", drift,
-                      "漂移文案没要求把重建后的产物一起提交，照做仍然会红")
+        self.assertIn("::warning", drift,
+                      "漂移分支不再发 ::warning：字节漂移的审计信号丢失了")
+        self.assertIn("sys.exit(0)", drift,
+                      "漂移分支没有 exit 0，字节不同仍会弄红 job —— 而这正是本次要"
+                      "修掉的误红（链接器时间戳与源码无关）")
+        self.assertNotIn("sys.exit(1)", drift,
+                         "漂移分支仍 exit 1，字节相等又被当成同源判据")
+        self.assertNotIn("::error", drift,
+                         "漂移分支出现 ::error，annotation 级别与「永不失败」矛盾")
+        self.assertIn("hashlib.sha256", script,
+                      "审计行被删了：没有哈希就无从记录字节漂移")
+        self.assertIn('"HEAD:" + rel', script,
+                      "没有拿 `git show HEAD:` 取入库件，审计行就没有 shipped 一侧")
+        self.assertIn('print("%s fresh=%s shipped=%s"', script,
+                      "审计行摘要被删，漂移日志将无法自证比的是哪两个字节")
+        self.assertIn("BUILD_INFO", drift,
+                      "漂移文案没点出同源判据已经移交 BUILD_INFO 清单，看日志的人"
+                      "会以为「字节不同 = 没人管」")
 
-    def test_step_name_says_fail_not_warn(self):
-        """步骤名与语义必须一致：`warn when...` 改成 `fail when...`。"""
+    def test_step_names_say_manifest_and_informational(self):
+        """步骤名必须与语义一致：清单校验（硬）+ 漂移报告（仅信息）。
+
+        旧用例 `test_step_name_says_fail_not_warn` 断言的是
+        `fail when the shipped binary drifts from a fresh build` 存在、`warn when...`
+        不存在 —— 也就是说「字节漂移 = 硬失败」。24 字节实测推翻了这条判据，于是
+        断言整体反向：两个新步骤名必须在，旧的 `fail when...` 名字必须消失（它还留在
+        YAML 里的话，Actions 界面会继续宣称一件已经不成立的事）。
+        """
         body = self._ci()
-        self.assertIn("fail when the shipped binary drifts from a fresh build", body,
-                      "步骤名没改成 fail when...，Actions 界面上仍显示只警告")
+        self.assertIn("verify the shipped binary manifest", body,
+                      "缺少「清单校验」步骤：同源判据没有承接者")
+        self.assertIn("report build drift (informational)", body,
+                      "缺少「漂移报告」步骤：字节层面的审计信号丢失")
+        self.assertNotIn("fail when the shipped binary drifts from a fresh build", body,
+                         "旧的 `fail when...` 步骤名残留，Actions 界面仍在宣称"
+                         "「字节漂移 = 硬失败」，与实现相反")
         self.assertNotIn("warn when the shipped binary drifts from a fresh build", body,
-                         "旧的 `warn when...` 步骤名残留，与硬失败语义矛盾")
+                         "旧的 `warn when...` 步骤名残留（历史遗留，已由两步取代）")
+
+    # ---- 判据二：release.yml 的发布闸门 --------------------------------
+
+    def _verify_shipped(self):
+        """切出 release.yml 里 `verify-shipped` 这个 job 的文本。
+
+        窗口从 job 键 `verify-shipped:` 起，到下一个 job 的分节注释
+        `# ------ ... 4. package` 前一行止 —— 只断言这个 job 自己的判据，不把别的
+        job 里同名的 annotation 混进来。
+        """
+        body = self._release()
+        start = body.index("\n  verify-shipped:\n")
+        end = body.index("# ---------------------------------------------------------------- 4. package")
+        self.assertLess(start, end, "release.yml 的 job 顺序变了，切窗不可靠")
+        return body[start:end]
+
+    def test_release_verify_shipped_runs_the_manifest_check(self):
+        """发布前的同源判据也是 `--check`（纯 Python，不触发 cargo）。"""
+        window = self._verify_shipped()
+        self.assertIn("python build_accel.py --check", window,
+                      "release.yml 的 verify-shipped 没跑 `--check`：发布闸门缺了同源"
+                      "判据，源码改了而产物没回填的 commit 会被发出去")
+        self.assertIn("build_accel.source_fingerprint()", window,
+                      "发行日志里没有源码指纹，事后追查「发的是哪份源码」无从下手")
+
+    def test_release_coverage_is_still_a_hard_failure(self):
+        """四平台 artifact 覆盖仍是硬失败 —— 判的是**在不在**，不是**字节等不等**。
+
+        这跟字节判据的区别是本次改动的核心：字节相等被降级成 warning，但
+        「四个平台缺了谁」不能降级 —— 缺一个平台等于发出去的 wheel 在那一平台上
+        没有可加载的扩展，是确定性的坏产物，不是链接器噪声。
+        """
+        window = self._verify_shipped()
+        self.assertIn("seen != 4", window,
+                      "四平台覆盖检查被删：缺平台的 wheel 会静默发出去")
+        self.assertIn("::error title=accel artifact mismatch::", window,
+                      "覆盖缺失不再发 ::error，缺平台的发布不会被拦")
+        self.assertIn("sys.exit(1)", window,
+                      "覆盖缺失没有 exit 1，验过等于没验")
+
+    def test_release_drift_is_a_warning_not_a_gate(self):
+        """release.yml 里的字节比对同样只发 warning，不进 bad 列表。"""
+        window = self._verify_shipped()
+        self.assertIn("::warning title=accel binary drift::", window,
+                      "release.yml 没把字节漂移降级成 warning，24 字节实测下发布会被"
+                      "无关的链接器时间戳拦住")
+        self.assertNotIn("::error title=accel binary mismatch::", window,
+                         "旧的 `accel binary mismatch` 硬失败 annotation 残留 —— 那个"
+                         "标题下发的正是「字节不同」，与本次判据相反")
+        self.assertNotIn("sha256 全等", window,
+                         "release.yml 仍在宣称「sha256 全等」，与实现相反")
 
 
 if __name__ == "__main__":

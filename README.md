@@ -1374,6 +1374,10 @@ from dcg.runtime import *      # 产物第一行
 
 若将来要收紧，方向是拆平台 `platlib` wheel（需要 4 个产物、4 条 CI 上传路径和一套 `pip` 平台选择逻辑，收益只是体积）；在那之前，这个形态是已知且有意的，不要在发布检查里把它当缺陷。
 
+**入库二进制凭什么算「同源」**：这 4 个文件由 `dcg/_accel/BUILD_INFO.json` 登记——一份 `source_fingerprint`（`Cargo.toml`、`Cargo.lock`、`build.rs` 与 `src/**/*.rs` 的路径+内容哈希折成一个 sha1）加每个产物自己的 `sha256`。`python build_accel.py --check` 就靠这个清单核对入库件，不需要 `cargo`/`rustc`，也不联网。入库的这批是在 2026-11-08（commit `a12cbd7`）构建的，当时的 `rustc` 版本没有记录在案，只有产物本身可核。
+
+**「同源」不等于「字节相同」**：同一份源码、同一台机器、同一个 `rustc`（1.99.1）连续两次 `cargo build --release`，2026-11-22 实测 `_accel.dll` 两次都是 348,160 B，`sha256` 却差 24 字节——差异只在 PE 头（`TimeDateStamp` 与 Rich header），代码段一致。所以 CI 不再用「字节相等」当同源判据：字节不一致降级为 informational warning（打印 `fresh=` / `shipped=` 两个哈希供人核对），清单（`BUILD_INFO.json` 的源码指纹或产物 sha256）对不上才是硬失败。要判断某个入库件是否由当前源码构建，跑 `python build_accel.py --check`，不要拿 `git show HEAD:… | sha256sum` 和一次本地构建的哈希直接对拍。
+
 ## 8. 验证结果与剩余边界
 
 | 验证 | 结果 |
