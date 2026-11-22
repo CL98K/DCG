@@ -71,7 +71,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.3.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.3.1.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -1358,7 +1358,7 @@ from dcg.runtime import *      # 产物第一行
 
 ### 7.3 分发形态：`py3-none-any` 的 wheel 里为什么躺着 4 个平台二进制
 
-`dist/dcg-2.3.0-py3-none-any.whl` 的 `WHEEL` 元数据写的是
+`dist/dcg-2.3.1-py3-none-any.whl` 的 `WHEEL` 元数据写的是
 `Root-Is-Purelib: true` 与 `Tag: py3-none-any`，但包内实际带了 4 个预编译的
 可选加速后端：
 

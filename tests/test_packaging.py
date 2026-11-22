@@ -311,6 +311,35 @@ def test_manifest_in_covers_rust_rebuild_inputs():
     )
 
 
+def test_manifest_in_ships_build_info_manifest():
+    """`MANIFEST.in` 必须把 `dcg/_accel/BUILD_INFO.json` 收进 sdist。
+
+    背景（实测）：v2.3.0 的 Release 附件 `dcg-2.3.0.tar.gz`（1486329 B / 92 个
+    member）与 `DCG-2.3.0-src.zip`（1533541 B / 85 个 member）**都不含**这个文件。
+    而 `build_accel.py --check` 是纯 Python 的同源核验入口（不需要 cargo），README
+    §7.3 与 `验收报告.md` 的 D-ACCEL 段就是让从 sdist 解包的人跑它 —— 解包后缺清单，
+    `--check` 必然打印「BUILD_INFO 缺失：…」并 exit 1。构建期不会有任何报错，只有
+    使用者跑核验才会撞上，正是本文件开头说的那类「静默缺东西」缺陷。
+
+    判据只取 `MANIFEST.in` 文本：**不读** `dist/` 里的 sdist 产物（`dist/` 被
+    `.gitignore` 排除，CI 干净树里根本不存在，拿它当判据等于测试依赖本地残留），
+    也不 skip / 不读二进制 —— 守的是规则本身，不是某一次构建的产物。
+    """
+    rules = _manifest_rules()
+    relpath = "dcg/_accel/BUILD_INFO.json"
+
+    assert _manifest_selects(rules, relpath, include_only=True), (
+        "MANIFEST.in 里没有任何 include 类规则收集 %s：随 sdist 发布的 "
+        "`build_accel.py --check` 会因缺清单直接 exit 1（v2.3.0 的 tar.gz 与 "
+        "src.zip 实测都缺这个文件）。需要 `include dcg/_accel/BUILD_INFO.json`" % relpath
+    )
+    assert _manifest_selects(rules, relpath), (
+        "%s 虽被收集规则选中，但被后面的 exclude 类规则剔掉了：解包 sdist 后 "
+        "`build_accel.py --check` 仍会 exit 1。新规则必须落在所有 "
+        "`global-exclude` / `recursive-exclude` 之前" % relpath
+    )
+
+
 # ------------------------------------------------------ PEP 621 项目元数据
 #
 # 下面 5 个用例守 `pyproject.toml` 的「元数据骨架」。这些键**没有任何构建期
