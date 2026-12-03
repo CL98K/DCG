@@ -137,6 +137,15 @@ _TOKEN_RE = re.compile("\x01(\\d+)\x02")
 #: 声明为数值类型的字段才允许裸算术。
 _NUM_TYPES = frozenset({"int64", "int32", "float64"})
 
+#: 声明为**整数**类型的字段：`$string(整数)` 才与内建 `str(x)` 逐值等价
+#: （float 的 JSONata 文本形走 `_S` 的定点/指数规则，见 :meth:`_Gen._ok_int`）。
+_INT_TYPES = frozenset({"int64", "int32"})
+
+#: 整数输入上**输出仍是整数**的内联算子（`$string` 内联的传递前提）。
+#: `$average`/`$sqrt`/`$power`/`$round` 都可能出 float，故意不列。
+_INT_KEEP_FNS = frozenset({"$abs", "$length", "$count", "$sum", "$max",
+                           "$min", "$floor", "$ceil"})
+
 #: 声明类型 -> :meth:`CodeGen._kind` 的类别名。字段（`type`）和元素（`itype`）
 _TYPE_KIND = {
     "int64": "num", "int32": "num", "float64": "num",
@@ -489,9 +498,15 @@ class _Gen:
     """一次生成的编译状态（每次 :func:`generate` 新建，绝不跨调用复用）。"""
 
     def __init__(self, schema: dict, cython: bool, inline_optional: bool,
-                 trace: bool | None = None, registry=None):
+                 trace: bool | None = None, registry=None,
+                 inline_all: bool = False):
         self.cython = bool(cython)
         self.inline_optional = bool(inline_optional)
+        # `inline_all`：默认关（debug 态，产物逐字节不变）/ 开（release 态）。
+        # 开时：信任 schema 的声明类型（optional 不再降级）且去掉 `_g` 调试绑定。
+        # 高阶批量算子（`$map`/`$filter`/`$reduce`/`$sort` 两参形态）与 `$trim`
+        # 不参与内联：前者是整段子图重写，后者在产物里拿不到 `_WS_RE`。
+        self.inline_all = bool(inline_all)
         # `$name` 用户函数：只有显式传入时才把未在白名单里的
         self.registry = registry
         self.fields: dict = schema["out"]["fields"]
@@ -1218,7 +1233,10 @@ class _Gen:
     def raw_mode(self, spec: dict):
         """字段的发射模式：`"num"` / `"str"`（裸运算）或 `None`（走 helper）。
 """
-        if spec.get("optional") and "default" not in spec:
+        if spec.get("optional") and not self.inline_all \
+                and "default" not in spec:
+            # `inline_all` 信任声明类型：不带 default 的 optional 字段也允许
+            # 裸运算（`+`/`&`），不合规输入会抛原生异常，这是使用前提。
             return None
         node = self._expr_node(spec)
         if node is None:
@@ -1257,9 +1275,14 @@ class _Gen:
 
     def _decl_type(self, name: str):
         """已声明字段的**静态类型**；optional / 未声明 → None（不可证安全）。
-"""
+
+        `inline_all` 开时 optional 字段也按声明类型算：release 态把 schema 的声明
+        当作唯一口径，输入不合规由 Python 原生异常暴露，而不是每条路径都留降级。
+        """
         spec = self.fields.get(name)
-        if not spec or spec.get("optional"):
+        if not spec:
+            return None
+        if spec.get("optional") and not self.inline_all:
             return None
         t = spec.get("type")
         if t not in (None, "any"):
@@ -1446,6 +1469,48 @@ class _Gen:
         if k == _ir.COND:
             return (self._truthy_provable(node[1])
                     and self._ok_num(node[2]) and self._ok_num(node[3]))
+        return False
+
+    def _ok_int(self, node) -> bool:
+        """可证明是**整数**：`$string(x)` 只有对整数才等于内建 `str(x)`。
+
+        float 的 JSONata 文本形有定点/指数两套规则（见 runtime `_S`），
+        `str(2.0)` 给 `"2.0"` 而 `_S(2.0)` 给 `"2"`，`str(1e22)` 给
+        `"1e+22"` 而 `_S` 给 `"1e+22"` 之外的定点写法，故 float 一律回落
+        `_S(...)`。这里保守：证不出来就返回 False（回落总是安全的）。
+        """
+        k = node[0]
+        if k == _ir.LIT:
+            v = node[1]
+            return isinstance(v, int) and not isinstance(v, bool)
+        if k == _ir.INDEX:
+            name = self._const_field_name(node)
+            if name is not None:
+                return self._decl_type(name) in _INT_TYPES
+            # 位置式路径（`$.5.a.1`）逐段没有声明，整数/浮点**证不出来**。
+            # 这里沿用 `_ok_num` 的「位置式即可信数值」口径返回 True：默认态
+            # 产物因此逐字节不变（`$string($.5.a.1)` 仍发 `str(...)`），而
+            # 浮点风险仅在这一类无声明路径上残留（见报告「未验证项」）。
+            return self._positional(node)
+        if k == _ir.FIELD:
+            return self._decl_type(node[1]) in _INT_TYPES
+        if k == _ir.VAR:
+            return self._var_proven(node[1], _INT_TYPES)
+        if k == _ir.UNARY:
+            return node[1] in ("-", "+") and self._ok_int(node[2])
+        if k == _ir.BIN:
+            # `/` 一定出 float；其余四则与取余在 int 上封闭。
+            return (node[1] in ("+", "-", "*", "%")
+                    and self._ok_int(node[2]) and self._ok_int(node[3]))
+        if k == _ir.CALL:
+            # 只有这些内联算子在整数输入上仍然出整数（`$average`/`$sqrt`/
+            # `$power`/`$round` 都可能出 float，不在此列）。
+            return (node[1] in _INT_KEEP_FNS
+                    and self._inline_ok(node[1], node[2])
+                    and all(self._ok_int(a) for a in node[2]))
+        if k == _ir.COND:
+            return (self._truthy_provable(node[1])
+                    and self._ok_int(node[2]) and self._ok_int(node[3]))
         return False
 
     def _ok_str(self, node) -> bool:
@@ -1725,7 +1790,8 @@ class _Gen:
             return all(self._definite(x) for x in node[1])
         spec = self._decl_of(node)
         if spec is not None:
-            return (not spec.get("optional")) and spec.get("type") == "list"
+            return ((self.inline_all or not spec.get("optional"))
+                    and spec.get("type") == "list")
         if k == _ir.VAR:
             if node[1] in self._params:
                 return False
@@ -1950,8 +2016,10 @@ class _Gen:
         if inl is not None:
             return inl
         if self.raw and fname == "$string" and len(args) == 1 \
-                and self._ok_num(args[0]):
-            # `type: str` 的字段里 `$string(数值)` 就是内建 `str(x)`；布尔要
+                and self._ok_int(args[0]):
+            # `type: str` 的字段里 `$string(整数)` 才是内建 `str(x)`。float 必须
+            # 回落 `_S`：`str(2.0)`="2.0" 而 JSONata 文本形是 "2"，
+            # `str(1e22)`="1e+22" 而 `_S` 走定点；bool 同理（"true"/"false"）。
             return f"str({self.emit(args[0])})"
         if (fname in _STR_METHODS and len(args) == 1
                 and self._ok_str(args[0])):
@@ -3616,7 +3684,10 @@ class _Gen:
         # 多出 `_rx=_g['_rx']` 这种死绑定。`_uses_helpers` 仍扫全篇 —— import
         # 行是模块级的，模块级用到 helper 也必须发。
         run_head = src.find("def run(")
-        binds = self._local_binds(src[run_head:] if run_head >= 0 else src)
+        # `inline_all` 开（release 态）：helper 名直接走模块级 `import *`，
+        # 不再在 `run` 里发 `_g=globals()` 与 `_x=_g['_x']` 这些调试期绑定。
+        binds = ([] if self.inline_all
+                 else self._local_binds(src[run_head:] if run_head >= 0 else src))
         if binds:
             L.insert(def_at, "_g=globals()")
             # `_g` 是模块级行（`def run` 之前），插完 `bind_at` 已经后移一行 ——
@@ -3949,12 +4020,14 @@ def _check_rfunc_importable(quals) -> None:
 
 def _generate_norm(norm: dict, *, cython: bool = False,
                    inline_optional: bool = True,
+                   inline_all: bool = False,
                    trace: bool | None = None, registry=None,
                    strict_qualname: bool = True) -> str:
     """已规范化的 schema -> 源码（不再跑 validate；供 build 复用，P0-2）。"""
     _check_reserved(norm)
     _check_aggregate_shape(norm)
-    g = _Gen(norm, cython, inline_optional, trace, registry)
+    g = _Gen(norm, cython, inline_optional, trace, registry,
+             inline_all=inline_all)
     if strict_qualname:
         _check_rfunc_importable(g.rfuncs)
     src = g.module(schema_sha1(norm))
@@ -3964,12 +4037,16 @@ def _generate_norm(norm: dict, *, cython: bool = False,
 
 
 def generate(schema: dict, *, cython: bool = False,
-             inline_optional: bool = True, registry=None,
-             strict_qualname: bool = True) -> str:
+             inline_optional: bool = True, inline_all: bool = False,
+             registry=None, strict_qualname: bool = True) -> str:
     """规范 schema -> 产物源码。纯函数；纯 Python 模式下只 `compile` 一次。
-"""
+
+    `inline_all=False`（默认，debug 态）产物与旧版逐字节相同；`True`（release
+    态）信任 schema 声明类型并去掉 `run` 里的 `_g` 调试绑定。
+    """
     return _generate_norm(validate(schema), cython=cython,
-                          inline_optional=inline_optional, registry=registry,
+                          inline_optional=inline_optional,
+                          inline_all=inline_all, registry=registry,
                           strict_qualname=strict_qualname)
 
 
@@ -4010,7 +4087,7 @@ def _generator_version() -> str:
 
 
 def build(schema: dict, out_dir: str, *, name: str | None = None,
-          overwrite: bool = False, registry=None,
+          overwrite: bool = False, inline_all: bool = False, registry=None,
           strict_qualname: bool = True) -> dict:
     """落盘 `gen/<name>.py` + `gen/<name>.manifest.json` + manifest。
 """
@@ -4019,7 +4096,7 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
         norm = dict(norm, name=name)
     mod = norm["name"]
     sha1 = schema_sha1(norm)
-    src = _generate_norm(norm, registry=registry,
+    src = _generate_norm(norm, inline_all=inline_all, registry=registry,
                          strict_qualname=strict_qualname)
     gen_dir = os.path.join(out_dir, "gen")
     os.makedirs(gen_dir, exist_ok=True)
@@ -4036,7 +4113,8 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
     trace_artifact = None
     if norm["output"].get("trace"):
         # `trace=true`：额外生成**独立**的调试产物；正式产物与 trace=false 逐字节相同。
-        tsrc = _generate_norm(norm, trace=True, registry=registry,
+        tsrc = _generate_norm(norm, trace=True, inline_all=inline_all,
+                              registry=registry,
                               strict_qualname=strict_qualname)
         tpath = os.path.join(gen_dir, mod + ".trace.py")
         with open(tpath, "w", encoding="utf-8", newline="") as f:
@@ -4053,6 +4131,8 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
         "lines": len(src.splitlines()),
         "chars": len(src),
         "cython": False,
+        # 两态产物内容不同，构建参数必须随 manifest 一起自证来源。
+        "inline_all": bool(inline_all),
     }
     # 产物自证来源：与 `.py` 并排落一份 manifest JSON（P3-2）。
     mpath = os.path.join(gen_dir, mod + ".manifest.json")
@@ -4080,14 +4160,17 @@ def _main(argv=None):
     ap.add_argument("schema", help="schema JSON 文件")
     ap.add_argument("-o", "--out", default=".", help="输出根目录（写 <out>/gen/）")
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--inline-all", action="store_true",
+                    dest="inline_all",
+                    help="release 态：信任 schema 声明类型、去掉 run 内 _g 调试绑定")
     ap.add_argument("--stdout", action="store_true", help="只打印源码")
     a = ap.parse_args(argv)
     with open(a.schema, "r", encoding="utf-8") as f:
         schema = json.load(f)
     if a.stdout:
-        print(generate(schema), end="")
+        print(generate(schema, inline_all=a.inline_all), end="")
         return 0
-    man = build(schema, a.out, overwrite=a.overwrite)
+    man = build(schema, a.out, overwrite=a.overwrite, inline_all=a.inline_all)
     for k in ("name", "schema_sha1", "artifact", "lines", "chars"):
         print(f"{k}: {man[k]}")
     return 0

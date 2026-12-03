@@ -29,6 +29,7 @@
   - [7.1 公开 API](#71-公开-api)
   - [7.2 目录结构](#72-目录结构)
   - [7.3 分发形态](#73-分发形态py3-none-any-的-wheel-里为什么躺着-4-个平台二进制)
+  - [7.4 完全内联模式（release 形态）](#74-完全内联模式release-形态)
 - [8. 验证结果与剩余边界](#8-验证结果与剩余边界)
 - [附录 A：逐项样例](#附录-a逐项样例每个特性每个取值各一份)
 
@@ -71,7 +72,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.3.1.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.4.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -171,7 +172,7 @@ run([[1],[2]]):        [[1, 42, 43], [2, 42, 43]]
 
 ### 2.2 `type` 是声明，不是转换
 
-`type` 只用于编译期选路（裸运算/内建调用能否内联、`$string` 能否内联、运算走裸代码还是
+`type` 只用于编译期选路（裸运算/内建调用能否内联、`$string` 能否内联——仅实参可证为整数时、运算走裸代码还是
 helper）；它不决定是否生成 undefined 守卫——守卫只由 `optional` / `default` 决定，也不插入任何运行时转换，要转换请在表达式里写出来（`int($.x)`）。
 八种类型的产物与结果见 §2.7；`cython=True` 时局部量一律 `cdef object`，与声明的 type 无关。
 
@@ -467,6 +468,10 @@ run: [{'i64': 7, 'i32': 3, 'f64': 3.0, 'code': 'ab', 'txt': 'AB', 'flag': True,
 | `code & txt`（两字段都是 `str`） | `(code+txt)` | `_cc(_ix_get(R,'s'),_ix_get(R,'s'))` |
 | `i64 = 7` | `(i64==7)` | `_eq(miss,7)` |
 | `flag ? i64 : i32` | `(i64 if flag else i32)` | `(miss if flag else 1)`（条件表达式本身是裸的，分支各自按类型走） |
+
+`$string` 的内联只在实参**可证为整数**时成立（此时 `str(x)` 与 `_S(x)` 逐值相同）；float 一律走 `_S`，因为两套格式化规则不等价：`str(2.0)` 给 `'2.0'` 而 `_S(2.0)` 给 `'2'`，`str(1e-7)` 给 `'1e-07'` 而 `_S(1e-7)` 给 `'1e-7'`，`str(True)` 给 `'True'` 而 `_S(True)` 给 `'true'`，`str([1,2])` 给 `'[1, 2]'` 而 `_S([1,2])` 给 `'[1,2]'`。
+
+**已知残留**：位置式无声明路径（形如 `$string($.5.a.1)`，逐段都没有 `type` 可查）整数/浮点**证不出来**，这里沿用了「位置式即可信数值」的旧口径，仍发 `str(...)`。所以 `$.5.a.1` 里真出现 `2.0` 时会得 `'2.0'`（`_S` 应是 `'2'`）。要消除它得逐段推断位置式路径的元素类型（或要求 schema 显式声明），这会改变默认态产物字节，故本次只登记为限制、不做。
 
 `value` 不写 `optional` 时，具体类型与 `any` 同形（都是裸下标，缺数据抛 `KeyError`）；写 `optional: true` 后按 §2.3 的四档口径取值——具体 `type` 走 `R.get(k,_U)` 快链，`any` 走 `_ix_get` 安全链，两者缺数据都落 `None`。
 
@@ -1317,8 +1322,8 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 | --- | --- |
 | `validate(schema)` | 校验 + 规范化（返回深拷贝；路径转 tuple、`output` 补默认值） |
 | `SchemaError` | `ValueError` 子类，带 `.path` / `.msg`，`str(e)` = `"<path>: <msg>"` |
-| `generate(schema, *, cython=False, inline_optional=True, registry=None, strict_qualname=True)` | 返回产物源码；`cython=True` 时同源 + `cdef object` 行（实测无稳定加速，验收报告 §5.4）；传 `registry=Registry` 才把 `$myfn` 发成 `_x(...)` 惰性分派；`strict_qualname=False` 关闭构建期 qualname 可导入性探测 |
-| `build(schema, out_dir, *, name=None, overwrite=False, registry=None, strict_qualname=True)` | 落盘 `out_dir/gen/<name>.py`，返回 manifest；`registry` / `strict_qualname` 与 `generate()` 同义 |
+| `generate(schema, *, cython=False, inline_optional=True, inline_all=False, registry=None, strict_qualname=True)` | 返回产物源码；`cython=True` 时同源 + `cdef object` 行（实测无稳定加速，验收报告 §5.4）；`inline_all=True` 时发 release 形态（不发行首 `_g=globals()` 与局部绑定、optional 字段也按声明类型判可证，见 [§7.4](#74-完全内联模式release-形态)）；传 `registry=Registry` 才把 `$myfn` 发成 `_x(...)` 惰性分派；`strict_qualname=False` 关闭构建期 qualname 可导入性探测 |
+| `build(schema, out_dir, *, name=None, overwrite=False, inline_all=False, registry=None, strict_qualname=True)` | 落盘 `out_dir/gen/<name>.py`，返回 manifest；`inline_all` / `registry` / `strict_qualname` 与 `generate()` 同义，manifest 的 `inline_all` 键记录当次取值（`False` 时产物与旧版逐字节相同） |
 | `gen_name(schema)` | 产物名 = `schema["name"]`（无随机） |
 | `compile_expr(src, *, loc_base=(1,1), registry=None)` | JSONata/反引号 → IR（纯函数） |
 | `Unsupported` | 拒编译异常，`str()` 形如 `第 12 列: $sum 不可逐行编译（…）` |
@@ -1358,7 +1363,7 @@ from dcg.runtime import *      # 产物第一行
 
 ### 7.3 分发形态：`py3-none-any` 的 wheel 里为什么躺着 4 个平台二进制
 
-`dist/dcg-2.3.1-py3-none-any.whl` 的 `WHEEL` 元数据写的是
+`dist/` 里那份 `py3-none-any` wheel 的 `WHEEL` 元数据写的是
 `Root-Is-Purelib: true` 与 `Tag: py3-none-any`，但包内实际带了 4 个预编译的
 可选加速后端：
 
@@ -1377,6 +1382,35 @@ from dcg.runtime import *      # 产物第一行
 **入库二进制凭什么算「同源」**：这 4 个文件由 `dcg/_accel/BUILD_INFO.json` 登记——一份 `source_fingerprint`（`Cargo.toml`、`Cargo.lock`、`build.rs` 与 `src/**/*.rs` 的路径+内容哈希折成一个 sha1）加每个产物自己的 `sha256`。`python build_accel.py --check` 就靠这个清单核对入库件，不需要 `cargo`/`rustc`，也不联网。入库的这批是在 2026-11-08（commit `a12cbd7`）构建的，当时的 `rustc` 版本没有记录在案，只有产物本身可核。
 
 **「同源」不等于「字节相同」**：同一份源码、同一台机器、同一个 `rustc`（1.99.1）连续两次 `cargo build --release`，2026-11-22 实测 `_accel.dll` 两次都是 348,160 B，`sha256` 却差 24 字节——差异只在 PE 头（`TimeDateStamp` 与 Rich header），代码段一致。所以 CI 不再用「字节相等」当同源判据：字节不一致降级为 informational warning（打印 `fresh=` / `shipped=` 两个哈希供人核对），清单（`BUILD_INFO.json` 的源码指纹或产物 sha256）对不上才是硬失败。要判断某个入库件是否由当前源码构建，跑 `python build_accel.py --check`，不要拿 `git show HEAD:… | sha256sum` 和一次本地构建的哈希直接对拍。
+
+### 7.4 完全内联模式（release 形态）
+
+`inline_all` 是 `generate()` / `build()` 的第三个产物形态开关（keyword-only，默认 `False`）。它只改产物**形态**，不改任何 JSONata 语义：默认形态好调试（helper 调用一行一行对上语义），`inline_all=True` 的形态好跑（少一次查找、少一次调用）。
+
+```text
+generate(schema, inline_all=True)          # 拿源码
+build(schema, out_dir, inline_all=True)    # 落盘 + manifest["inline_all"] == True
+python -m dcg.build schema.json -o out --inline-all    # CLI
+```
+
+**开与不开的产物差异**（同一个 schema）：
+
+| 位置 | `inline_all=False`（默认） | `inline_all=True` |
+| --- | --- | --- |
+| helper 局部绑定 | 行首 `_g=globals()` + 每个用到的 helper 各绑一次（`_gt=_g['_gt']`），之后走 `LOAD_FAST` | **整段不发**：`run()` 里第一次出现就是 `_gt(...)`，走模块全局 |
+| 类型可证的算子 | 裸运算符 / 内建（`a+b`、`s.upper()`） | 同左——往内联方向更激进的是 optional 字段（下行），必填字段这一层与开关无关 |
+| `optional` 字段按声明类型算 | 一律当「不可证」，走 helper | 声明 `type:"str"` 的 optional 字段也直接发 `s.upper()`；`undefined` 真进了这条路径就抛原生 `AttributeError`，而不是返回 `undefined` |
+| `type: any` 字段 | helper（`_ad` / `_S` / …） | helper，不变 |
+| `$sum` / `$average` / `$max` / `$min` | 元素类型可证时发内建（`sum(...)` / `max(...)` / `min(...)`），否则 helper（`_ACC` Rust 加速 + 24 元素阈值） | 同左——判据按元素类型，开关只改变「哪些字段类型算可证」，不改变这条判据 |
+| `$string` 实参可证为整数 | `str(x)` | 同左 |
+| `$trim` | helper `_tm` | 同左——`_WS_RE` 不在 `runtime.__all__`，且 `" ".join(s.split())` 与 `_tm` 不等价（`'　a　b'` 这类全角空白），所以永不内联 |
+| `$map` / `$filter` / `$reduce` / `$each` / `$sift` / `$sort`（带比较器）等高阶 | 回调 / helper | 不变（推导式优化与开关正交） |
+
+**前置条件（必须说清楚）**：release 形态信任 schema 里声明的 `type`，**包括 optional 字段的声明**。声明 `type:"int64"` 的列里真的出现 `"abc"` 时，裸内建会抛 Python 原生异常（`math.floor("abc")` → `TypeError`）；声明 `type:"str"` 的 optional 字段为空时，`s.upper()` 抛 `AttributeError`。而 helper 形态在这两种情况下都返回 `undefined`。也就是说**默认形态永远安全，`inline_all=True` 要求数据守约**。要严格守住 undefined 语义，就别开这个开关；把可能违约的字段声明成 `any` 可以救回一部分（`any` 照旧走 helper），但声明 `optional` 不再能当挡箭牌。
+
+**收益方向**：省掉的是 `_g` 那一行和行首绑定语句——属于「产物更短、启动更快、每行少几条语句」。量级参考 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) §4.2 的 helper 局部绑定实测（CPython 3.13 每次调用约 8.2 ns，74.0 → 65.8 ns），端到端约 1%，落在噪声内；因此本节**不给新性能数字**，端到端口径仍以 `evidence/perf_protocol.json` 与验收报告 §5 为准。
+
+**兼容承诺**：默认 `False`，因此**现有产物逐字节不变**（`False` 时产物文本与旧版完全相同），manifest 只多一个 `inline_all` 字段、其余字段不变；升级不需要改任何调用点。唯一例外是同批修掉的 `$string` 缺陷（见 §2.7）：`type:"float64"` 字段上的 `$string` 旧产出发裸 `str(x)`（`2.0` → `'2.0'`），修后发 `_S(x)`（`2.0` → `'2'`，与 JSONata 语义一致）——这是**修 bug**，不是开关带来的形态变化；仓库内四份样例产物都不含 `$string`，因此入库产物文件本身不变。`build()` 的 `inline_all` 与 `generate()` 同名同义，CLI 是 `--inline-all`。
 
 ## 8. 验证结果与剩余边界
 
@@ -1882,9 +1916,9 @@ def run(_d,tables=None):
 | 不能是保留名 | `rows`/`row`/`r`/`out`/`ap`/`_` | `out.fields: 字段名 'rows' 与生成码内建名冲突，请改名` |
 | 不能以下划线开头 | `{"_x": ...}` | 同上 |
 
-### A.9 `generate()` 的两个关键字参数
+### A.9 `generate()` 的三个关键字参数
 
-`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 0.98×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。两者签名见 §7.1。
+`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 0.98×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。`inline_all=True`：发 release 形态——不发行首 `_g=globals()` 与 helper 局部绑定，并把 optional 字段也按声明的 `type` 判可证（裸运算/内建调用因此多出来）；它只改产物形态、不改语义，但要求运行期数据遵守 schema 声明的 `type`（详见 [§7.4](#74-完全内联模式release-形态)）。默认 `False`，此时产物与旧版逐字节相同。三者签名见 §7.1。
 
 ```python
 # dcg: DOC_CYTHON

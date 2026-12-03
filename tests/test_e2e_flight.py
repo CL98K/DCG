@@ -118,14 +118,18 @@ class TestPublicSurface:
         import inspect
         sig = inspect.signature(dcg.generate)
         # `registry` 是新增的形参（`Registry` 注册的 `$myfn` 进产物）
+        # `inline_all` 排 `inline_optional` 之后、`registry` 之前：两个 inline
+        # 开关相邻，且都保持「只加在末尾参数之前、不打断既有位置」的插入约定。
         assert list(sig.parameters) == [
-            "schema", "cython", "inline_optional", "registry",
+            "schema", "cython", "inline_optional", "inline_all", "registry",
             "strict_qualname"]
         assert sig.parameters["cython"].kind is inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["inline_optional"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert sig.parameters["inline_all"].kind is inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["registry"].kind is inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["cython"].default is False
         assert sig.parameters["inline_optional"].default is True
+        assert sig.parameters["inline_all"].default is False
         assert sig.parameters["registry"].default is None
         assert sig.parameters["strict_qualname"].kind is inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["strict_qualname"].default is True

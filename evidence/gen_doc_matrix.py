@@ -159,6 +159,7 @@ def render(st: dict) -> str:
     A("| 永久拒绝 | **10 个键 / 13 条现象**（`$$` 不在 10 键内，另计一条） | `python -c \"from dcg.jx import policy as p;print(len(p.STRUCTURAL))\"` |")
     A("| qualname 导入 | 钩子 `_sh` 与 rfunc `_x` 用**同一套**「从长到短试」，`pkg.mod.Class.method` 支持 | 见上 A-19 |")
     A("| `generate` / `build` | 都带 `registry=` 与 `strict_qualname=`（见 §0 签名实测） | 见上 B-01 |")
+    A("| `inline_all` | `generate` / `build` 的产物形态开关（默认 `False`）。`False` 是 debug 形态：产物与旧版逐字节相同；`True` 是 release 形态：不发 `run()` 内的 `_g=globals()` 与 helper 局部绑定，且 optional 字段也按声明的 `type` 判可证（即信任声明，数据违约时抛 Python 原生异常而非返回 `undefined`）。只改产物形态，不改 JSONata 语义。CLI 同义开关是 `--inline-all`（见 README §7.4、`DCG 接口实现细节文档.md` §4.3） | `grep -n 'inline_all' dcg/codegen.py`；`python -m pytest tests/test_doc_products.py tests/test_docs_consistency.py -q` |")
     A("")
     A("## 4. 已知不设断言的项（如实登记）")
     A("")
