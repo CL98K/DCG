@@ -321,56 +321,56 @@ def run(_d, tables=None):
 
 ### 6.4 结果表（CI 实测）
 
-> 下表每一格都来自 `join-bench` artifact，对应 run `42196979057`（见 §6.4.1）。本地跑出的数字不填在这里。
+> 下表每一格都来自 `join-bench` artifact，对应 run `47089325232`（见 §6.4.1）。本地跑出的数字不填在这里。
 >
 > 表内「中位数 / us_per_row / peak_run_mb」取 e2e 层（`dcg.generate` → `exec` → `run(data, tables=...)`）；`build_ms` 与 `peak_build_mb` 取 `runtime` 层（直连 `dcg.table`）的同批测量，建表 + 建索引与层无关。两层的差不能一律读成「生成码固定开销」：它至少含生成码开销、e2e 多出来的左表输出组装（`peak_run_mb` 的 3.8–5.2 MB）、case 特有算法差三部分。
 >
-> `e2e` 计时前先 `dcg.prepare(dcg.specs_of(schema), tables)` 建好索引（传裸列表时 `_tm` 每次都重包 `Table`、索引幂等缓存失效，会把「建索引 + 连接」一起计进去），建索引耗时单独记在 `build_ms`。`agg1n_scan` 只有 `runtime` 层，是「不开预聚合」的对照下界；**2.2.3 起生成码已自动把 `$sum/$count/$max/$min/$average($lookup(…,'all'))` 改写成 `Index.aggs`**（§4.3），故 e2e `agg1n` 三档 **11.605 / 11.995 / 14.436 ms** 比改写前的 110.815 / 141.036 / 571.731 ms 降 89% / 92% / 97%，而同期 `agg1n_scan` 仍是 64.539 / 93.094 / 474.557 ms。
+> `e2e` 计时前先 `dcg.prepare(dcg.specs_of(schema), tables)` 建好索引（传裸列表时 `_tm` 每次都重包 `Table`、索引幂等缓存失效，会把「建索引 + 连接」一起计进去），建索引耗时单独记在 `build_ms`。`agg1n_scan` 只有 `runtime` 层，是「不开预聚合」的对照下界；**2.2.3 起生成码已自动把 `$sum/$count/$max/$min/$average($lookup(…,'all'))` 改写成 `Index.aggs`**（§4.3），故 e2e `agg1n` 三档 **17.279 / 17.582 / 18.039 ms** 比改写前的 110.815 / 141.036 / 571.731 ms 降 84% / 88% / 97%，而同一次 run 的 `agg1n_scan` 仍是 85.750 / 95.639 / 309.187 ms。
 >
 > `range_pred` 两层算法不同：`runtime` 走 `RangeIndex.pick` → `bisect_right`，`e2e` 只能「等值前缀（`region`）+ 谓词」并发 `Index.qa` 扫描；所以该行 e2e 绝对值不代表区间索引快路径，只是「生成器侧不支持区间索引」的现状记录。
 
 | 右表行数 | case | 类别 | 中位数（e2e） | us_per_row | build_ms（runtime） | peak_build_mb | peak_run_mb / peak_build_mb（e2e） |
 |---|---|---|---|---|---|---|---|
-| 1 000 | `simple_n1` | 简单 | 11.999 ms | 0.2400 | 2.095 | 0.302 MB | 0.0001 / 3.853 MB |
-| 1 000 | `chain2` | 复杂 | 17.834 ms | 0.3567 | 2.097 | 0.307 MB | 0.0001 / 3.853 MB |
-| 1 000 | `composite_key` | 复杂 | 20.726 ms | 0.4145 | 2.884 | 0.320 MB | 0.0001 / 3.853 MB |
-| 1 000 | `range_pred` | 复杂 | 40.514 ms | 0.8103 | 0.464 | 0.073 MB | 0.0001 / 3.874 MB |
-| 1 000 | `agg1n` | 复杂 | 11.605 ms | 0.2321 | 1.055 | 0.197 MB | 0.0001 / 3.853 MB |
-| 1 000 | `agg1n_scan` | 复杂 | 不适用（runtime 64.539 ms） | — | 1.111 | 0.194 MB | 0.0002 / — |
-| 10 000 | `simple_n1` | 简单 | 14.498 ms | 0.2900 | 20.640 | 3.019 MB | 0.0001 / 3.853 MB |
-| 10 000 | `chain2` | 复杂 | 21.559 ms | 0.4312 | 20.057 | 3.019 MB | 0.0001 / 3.853 MB |
-| 10 000 | `composite_key` | 复杂 | 23.437 ms | 0.4687 | 28.572 | 3.172 MB | 0.0001 / 3.853 MB |
-| 10 000 | `range_pred` | 复杂 | 40.380 ms | 0.8076 | 0.449 | 0.073 MB | 0.0001 / 3.874 MB |
-| 10 000 | `agg1n` | 复杂 | 11.995 ms | 0.2399 | 10.226 | 1.950 MB | 0.0001 / 3.853 MB |
-| 10 000 | `agg1n_scan` | 复杂 | 不适用（runtime 93.094 ms） | — | 8.230 | 1.932 MB | 0.0002 / — |
-| 1 000 000 | `simple_n1` | 简单 | 33.936 ms | 0.6787 | 427.636 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
-| 1 000 000 | `chain2` | 复杂 | 41.757 ms | 0.8351 | 410.731 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
-| 1 000 000 | `composite_key` | 复杂 | 59.409 ms | 1.1882 | 638.138 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
-| 1 000 000 | `range_pred` | 复杂 | 41.401 ms | 0.8280 | 0.103 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
-| 1 000 000 | `agg1n` | 复杂 | 14.436 ms | 0.2887 | 571.246 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
-| 1 000 000 | `agg1n_scan` | 复杂 | 不适用（runtime 474.557 ms） | — | 307.433 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 | `simple_n1` | 简单 | 14.837 ms | 0.2967 | 5.856 | 0.299 MB | 0.0001 / 3.853 MB |
+| 1 000 | `chain2` | 复杂 | 21.914 ms | 0.4383 | 3.472 | 0.307 MB | 0.0001 / 3.853 MB |
+| 1 000 | `composite_key` | 复杂 | 29.149 ms | 0.5830 | 4.380 | 0.320 MB | 0.0001 / 3.853 MB |
+| 1 000 | `range_pred` | 复杂 | 51.852 ms | 1.0370 | 0.680 | 0.073 MB | 0.0001 / 3.874 MB |
+| 1 000 | `agg1n` | 复杂 | 17.279 ms | 0.3456 | 1.705 | 0.197 MB | 0.0001 / 3.853 MB |
+| 1 000 | `agg1n_scan` | 复杂 | 不适用（runtime 85.750 ms） | — | 1.563 | 0.194 MB | 0.0002 / — |
+| 10 000 | `simple_n1` | 简单 | 20.966 ms | 0.4193 | 34.181 | 3.019 MB | 0.0001 / 3.853 MB |
+| 10 000 | `chain2` | 复杂 | 28.614 ms | 0.5723 | 33.670 | 3.019 MB | 0.0001 / 3.853 MB |
+| 10 000 | `composite_key` | 复杂 | 38.360 ms | 0.7672 | 44.886 | 3.172 MB | 0.0001 / 3.853 MB |
+| 10 000 | `range_pred` | 复杂 | 51.713 ms | 1.0343 | 0.706 | 0.073 MB | 0.0001 / 3.874 MB |
+| 10 000 | `agg1n` | 复杂 | 17.582 ms | 0.3516 | 17.345 | 1.950 MB | 0.0001 / 3.853 MB |
+| 10 000 | `agg1n_scan` | 复杂 | 不适用（runtime 95.639 ms） | — | 15.041 | 1.932 MB | 0.0002 / — |
+| 1 000 000 | `simple_n1` | 简单 | 37.104 ms | 0.7421 | 625.158 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 000 | `chain2` | 复杂 | 47.564 ms | 0.9513 | 621.639 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 000 | `composite_key` | 复杂 | 64.315 ms | 1.2863 | 962.529 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 000 | `range_pred` | 复杂 | 52.142 ms | 1.0428 | 0.143 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 000 | `agg1n` | 复杂 | 18.039 ms | 0.3608 | 608.397 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
+| 1 000 000 | `agg1n_scan` | 复杂 | 不适用（runtime 309.187 ms） | — | 433.231 | 不采集（超 tracemalloc 档） | 不采集（超 tracemalloc 档） |
 
 **§6.4.1 数据来源**
 
 | 项 | 值 |
 |---|---|
-| run | `42196979057`（`workflow_dispatch` + `full=true`，head `a063827`） |
+| run | `47089325232`（`workflow_dispatch` + `full=true`，head `43a3a9e`） |
 | job / artifact | `join-bench` / `join-bench`（`join-bench.json`） |
-| runner | `ubuntu-latest`（`Linux-7.0.0-1017-azure-x86_64-with-glibc2.39`） |
-| Python / DCG | 3.12.16 / 2.2.3 |
+| runner | `ubuntu-latest`（`Linux-7.0.0-1020-azure-x86_64-with-glibc2.43`） |
+| Python / DCG | 3.12.16 / 2.4.0 |
 | 规模 | 左表 50 000 行；右表 1 000 / 10 000 / 1 000 000；`repeat=3`（`--full` 档与 CI 档同一采样数） |
 | 采样口径 | `meta.gc_disabled = true`；右表 > 20 万行时 warmup 2 次；`meta.fanout = 50` |
-| 内存预检 | `meta.avail_mem_mb = 14319.1`（取 `min(物理可用, cgroup 限额)`） |
+| 内存预检 | `meta.avail_mem_mb = 6412.8`（取 `min(物理可用, cgroup 限额)`），`meta.mem_limit_rows = 200000`、`meta.bytes_per_row = 420` |
 | 自检 | `meta.contract` = `prepare/bind=ok range=ok agg=ok`；`meta.e2e.status` = `ok` |
-| 脚本耗时 | 15.663 s |
+| 脚本耗时 | 18.235 s |
 
 同一提交的 push run 因 `concurrency: cancel-in-progress` 被上面那次 `workflow_dispatch` 取消，故本表只用 dispatch 那次的 artifact。
 
 两点读表须知：
 
-- `range_pred` 的右表是固定的 200 档（每档 5 000 宽），不随 `--right` 变化；该行在三个档位下数值应基本一致（实测 runtime 8.573 / 8.798 / 8.252 ms），出现差异说明档位参数泄漏进了 case。
+- `range_pred` 的右表是固定的 200 档（每档 5 000 宽），不随 `--right` 变化；该行在三个档位下数值应基本一致（实测 runtime 9.267 / 9.209 / 9.175 ms），出现差异说明档位参数泄漏进了 case。
 - 1e6 档在本次运行里**没有出现 `skipped`**：内存预检按 `(左 + 右) × 420 B` 估约 441 MB，未撞 70% 可用内存线，六个 case 全部跑完；`peak_*` 列按口径记「不采集（超 tracemalloc 档）」，不是跑失败。
-- `build_ms` 在 1e6 档是 0.41–0.65 s，比 `median_ms` 还大——建索引是一次性成本，跨查询复用才划算；§5.2 的 `dcg.prepare` / `bind` 就是为这条服务的。
+- `build_ms` 在 1e6 档是 0.61–0.96 s（`range_pred` 例外，只 0.14 ms——它按 `lo` 排序走区间谓词，不建全量索引），比 `median_ms` 还大——建索引是一次性成本，跨查询复用才划算；§5.2 的 `dcg.prepare` / `bind` 就是为这条服务的。
 
 ### 6.5 CI 落地方式
 
