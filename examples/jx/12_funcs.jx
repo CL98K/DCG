@@ -122,6 +122,10 @@ expect: ['a=1', 'b=2']
 expr: $sift({'a': 1, 'b': 2}, function($v){ $v > 1 })
 expect: {'b': 2}
 
+=== 高阶：$groupby 按回调键分组
+expr: $groupby([1, 2, 3, 4], function($x){ $x % 2 = 0 ? 'even' : 'odd' })
+expect: {'odd': [1, 3], 'even': [2, 4]}
+
 === 高阶：$sort 带比较器（降序：比较器返回 true = 交换）
 expr: $sort([3, 1, 2], function($a, $b){ $a < $b })
 expect: [3, 2, 1]

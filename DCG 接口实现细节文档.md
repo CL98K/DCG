@@ -35,7 +35,7 @@ dcg/
 │  ├─ paths.py          路径段解析与结构工具
 │  └─ registry.py       函数注册表（扩展点之一，见 §3.1 Registry）
 ├─ codegen.py           IR → Python 源码（plan / emit / body / module / finish 五步）
-├─ runtime.py           生成码运行期 helper（undefined 哨兵、98 个 helper）
+├─ runtime.py           生成码运行期 helper（undefined 哨兵、99 个 helper）
 └─ build.py             构建入口
 ```
 
@@ -314,7 +314,7 @@ class Registry:
 
 归属判定顺序（policy 唯一来源）：`ROW_FUNCS`（A 类）→ `HIGHER_ORDER`（B 类）→ `NONDETERMINISTIC`（C 类）→ `STRUCTURAL`（永久拒绝）。
 
-**函数总数口径**：A 55 + B 6 + C 4 = 65 个条目，但 `$sort` 同时属于 A 与 B（`$sort(array)` 是行内函数，`$sort(array, function($a,$b){...})` 是带比较器的高阶形态），按名字去重后共 64 个函数。判定顺序保证 `$sort` 先按 A 类解析，带比较器时再进 B 类分支。
+**函数总数口径**：A 55 + B 7 + C 4 = 66 个条目，但 `$sort` 同时属于 A 与 B（`$sort(array)` 是行内函数，`$sort(array, function($a,$b){...})` 是带比较器的高阶形态），按名字去重后共 65 个函数。判定顺序保证 `$sort` 先按 A 类解析，带比较器时再进 B 类分支。
 
 **A 类｜行内函数（55 个；类型可证时发内联表达式/内建调用，否则发运行期 helper）**
 
@@ -330,9 +330,9 @@ class Registry:
 
 > **本节只列函数清单与能力归类。** 各函数的取值语义（含 `undefined` 传播、Python 算不出来时的行为）统一见 §4.4 undefined 语义 与 `JSONata 语法.md` §6–§8；`$sum` 与算术算子 `_ad` 等都按 Python 语义接受 `bool`，见 §4.4 末「函数语义补充」。
 
-**B 类｜高阶函数（6 个，需要函数字面量，§3.6）**
+**B 类｜高阶函数（7 个，需要函数字面量，§3.6）**
 
-`$map $filter $reduce $each $sift`，以及带比较器的 `$sort(array, function)`。`$position()` 只在 B 类函数体内可用（序列上下文）。
+`$map $filter $reduce $each $sift $groupby`，以及带比较器的 `$sort(array, function)`。`$groupby` 按回调返回的键分组，返回 `{键: [元素...]}`，键按首见顺序。`$position()` 只在 B 类函数体内可用（序列上下文）。
 
 **C 类｜非确定函数（4 个，§3.7）**
 
@@ -342,13 +342,13 @@ class Registry:
 
 ### 3.6 函数字面量与高阶函数
 
-`function($x){ <表达式> }` 编成 `("lambda", [参数...], body, loc)`，由生成器编译成 Python 函数（表达式体）。函数字面量只能作为上面六个高阶函数的实参。放错位置分两种情形：直接当字段表达式 → **生成器层** `SchemaError`；作为调用头（如 `(function($a){$a})('a')`）→ **表达式层** `Unsupported`（`lambda() 不可逐行编译（只有 $ 函数可以被调用）`）。两者都只在 build 期抛出。
+`function($x){ <表达式> }` 编成 `("lambda", [参数...], body, loc)`，由生成器编译成 Python 函数（表达式体）。函数字面量只能作为上面七个高阶函数的实参。放错位置分两种情形：直接当字段表达式 → **生成器层** `SchemaError`；作为调用头（如 `(function($a){$a})('a')`）→ **表达式层** `Unsupported`（`lambda() 不可逐行编译（只有 $ 函数可以被调用）`）。两者都只在 build 期抛出。
 
 * **函数体是单条表达式**：可用行内函数、字段取值、常量与运算符；允许内含 `py{}` 块（与普通字段一样编译成 run() 之外的辅助函数）。
 * **函数体内的 `py{}`**：块内不能引用回调参数（`$x` 只存在于表达式层），只能读原始行的 `$.字段链`（字段须在 schema 声明）；块编译成 run() 之外的辅助函数，每元素调用一次。
 * 自由字段：函数体引用的字段进入依赖图，在进入函数前绑定；函数参数遮蔽同名字段。
 * **编译期校验**：参数名是合法 Python 标识符，且不与生成器保留名冲突；参数重复报 `SchemaError`。
-* 求值：`$map` / `$filter` / `$sort` 对行内数组逐元素调用；`$reduce` 带初值折叠；`$each` 按对象键值对回调；`$sift` 过滤对象键。全部行内完成，不需要整批状态。
+* 求值：`$map` / `$filter` / `$sort` 对行内数组逐元素调用；`$reduce` 带初值折叠；`$each` 按对象键值对回调；`$sift` 过滤对象键；`$groupby` 按回调键分组。全部行内完成，不需要整批状态。
 * 语义基准：JSONata 2.2.2（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义）；**显式偏离集中见 `JSONata 语法.md` §1.4 表**（8 条），另有 §1.4.1 的 5 类模型边界差异（输出单值塌缩、函数级宽松、无函数值模型、DCG 扩展、`$string(undefined)`）与 §1.4.2 的 7 条仍保留的差异。
 
 ### 3.7 非确定函数与注入接口
@@ -684,7 +684,7 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 `dcg/runtime.py` 是 undefined 语义的**唯一实现处**，同时是生成码内联文本的来源。
 
 * **undefined 用单例表示**：一个空 `__slots__` 的哨兵类、一个模块级单例 `UNDEF`，判定用身份比较（`is`）；产物里短名 `_U`。产物不自建哨兵。
-* **98 个 helper**，按类别：算术/比较/逻辑/字符串/数值/数组/类型/下标/守卫/钩子守卫/行展开；生成码里的内联文本由 `SOURCE` / `HELPERS` 从源码派生（与实现同源，不手抄）。
+* **99 个 helper**，按类别：算术/比较/逻辑/字符串/数值/数组/类型/下标/守卫/钩子守卫/行展开；生成码里的内联文本由 `SOURCE` / `HELPERS` 从源码派生（与实现同源，不手抄）。
 
   **完整名单（按 `dcg/runtime.py` 的 `HELPERS` 键序，逐项与本表一致性由验收门 `docs` 守护）**：
 
@@ -696,18 +696,18 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
   JSONata 2.2.2 新增  _eu _du _zp _cl _rx _mt _fms _tms _fgi _pgi
   数值        _N _B _ab _fl _ce _ro _sq _pw _sm _mn _mx _av
   数组/对象   _ar _ob _rl _ix_get _ap _as_list _rv _so _ds _mg _ky _vl _lk _sr _sg _RW
-  高阶        _mp _fi _rd _ea _sf
+  高阶        _mp _fi _rd _ea _sf _gb
   非确定      _nw _ms _rn _sh（+ 可注入单例 CLOCK/RANDOM）
   类型/守卫   _ty _ex _b _df
   钩子/展开   _hb _ha _xp
   ```
 
-  说明：`len(HELPERS)` 是 **98**，与上表逐项一致（`_num`/`_tru`/`is_u` 是谓词，也计在内）；其中 `_pg`、`_b` 两个不产出（见下），所以**实际会被生成器引用的是 96 项**。
+  说明：`len(HELPERS)` 是 **99**，与上表逐项一致（`_num`/`_tru`/`is_u` 是谓词，也计在内）；其中 `_pg`、`_b` 两个不产出（见下），所以**实际会被生成器引用的是 97 项**。
   `UNDEF`/`_U`/`CLOCK`/`RANDOM` 是常量或可注入实例，不是 helper，故不计入 `len(HELPERS)`。
   `_hb`/`_ha` 是 `before`/`after` 数据级钩子的返回值守卫，只有写了钩子才会出现在产物里；`_xp` 是 `output.expand` 的 1:N 行展开，只有声明了 `expand` 才会出现在产物里。
   `_pg` 是 `$power` 的旧/备用实现（`a ** b`），当前生成器不产出任何 `_pg` 调用；`$power` 的 helper 兜底是 `_pw`（`math.pow`，float）。
   `$boolean(x)` 在实参**真值域可证**时内联 `bool(x)`（判据 `_truthy_provably`，只认布尔/数值/字符串三类可证节点；这三类在 `bool()` 与 `_B` 下结果一致）；不可证（`any`/`optional`/路径值/未声明类型）时走 helper `_B`。`_B` 是 `$boolean` 的 JSONata 2.2.2 语义实现：`undefined` 原样传播；`null`、空串、`0`、空容器 → `False`；非空串、非零数值、非空容器 → `True`；布尔原样。字符串不解析 `'true'`/`'false'`（`$boolean('false')` 为 `True`，因为它是非空字符串）。`_b`（`_b(v)` 返回 `v`）当前生成器不产出，保留在 `HELPERS`/`__all__` 只为兼容旧产物。`_B` 与 `$not` 的 `_nt` 共用 `_tru` 真值口径（`_nt(a)` 先判 `undefined`、再 `not _tru(a)`）：`$boolean`/`$not` 对 `undefined` 都原样传播，`$filter` 等布尔域判断同用 `_tru`，三者不会分裂。
-* `__all__` 导出 **108 个名字**（含全部下划线 helper 与哨兵）；产物通过一行 `from dcg.runtime import *` 取得。
+* `__all__` 导出 **109 个名字**（含全部下划线 helper 与哨兵）；产物通过一行 `from dcg.runtime import *` 取得。
 * **`import math` 只在用到时才发**：产物正文里出现 `math.` 时，生成器在产物头部补一行 `import math`（用到 runtime helper 时它在 `from dcg.runtime import *` 之后）。**判据是现扫产物文本里的 `math.` 字面量，不读任何清单**；`math.` 只可能由内联表（`$floor`/`$ceil`/`$sqrt`）或反引号段里的用户代码写出。
 * **`SOURCE_NEEDS_MATH` 与生成器无关**：`dcg/runtime.py` 的 `SOURCE_NEEDS_MATH`（= `{"_fl","_ce","_sq"}`，由 `runtime.__all__` 导出）仍定义着，但生成器不使用；它是「源码里真的引用了 `math` 的 helper 全集」这条自检不变量（显式排除从不被内联的 `_pw`），由测试钉住。`_M` 只是 `dcg/runtime.py` 内部的模块级别名，**产物里不出现 `_M`**。
 * `$power` 可证时发 `(a**b)`（不用 `math.pow`）；不可证时走 `_pw` helper，`_pw` 内部用 `math.pow`，但 `math` 已在 `dcg.runtime` 里 `import`，所以**产物侧永远不会因为 `$power` 触发 `import math`**。
@@ -745,7 +745,7 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 
 **实现方针：所有算子必须是 EAFP 的**——假定绝大多数参数合法，正常路径先算、异常再兜底、成功路径末尾才判结果域。**完整骨架、为什么不能只写 `try/except`、算子内联实测收益、精确类型判断的理由，全部见架构文档 §7.5 策略二，本节不复述。**
 
-EAFP 的覆盖面：`dcg/runtime.py` 的 `HELPERS` 共 **98** 个，其中 **56** 个带 `try/except`（EAFP 形态），另 42 个不带。不带的那批里没有「一条可能抛异常的计算」可包——它们是纯类型分派或纯遍历（`$length` 按 str / list / dict 三种类型走不同分支，`$count` 把标量按 1 计），语义是「先问类型再决定」，硬包一层 `try` 只增加噪声。「15 个 EAFP 算子」指的是 `JSONata 语法.md` §17.2 那张运算符级/单参 helper 表（算术 5、一元 2、比较 4、数值单参 4，加旧/备用实现 `_pg`），它讲的是运算符骨架的形态，不是全部 helper 的异常处理覆盖面。
+EAFP 的覆盖面：`dcg/runtime.py` 的 `HELPERS` 共 **99** 个，其中 **57** 个带 `try/except`（EAFP 形态），另 42 个不带。不带的那批里没有「一条可能抛异常的计算」可包——它们是纯类型分派或纯遍历（`$length` 按 str / list / dict 三种类型走不同分支，`$count` 把标量按 1 计），语义是「先问类型再决定」，硬包一层 `try` 只增加噪声。「15 个 EAFP 算子」指的是 `JSONata 语法.md` §17.2 那张运算符级/单参 helper 表（算术 5、一元 2、比较 4、数值单参 4，加旧/备用实现 `_pg`），它讲的是运算符骨架的形态，不是全部 helper 的异常处理覆盖面。
 
 这里只记接口层必须知道的三条约束：
 
@@ -861,7 +861,7 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 | `bind` | `bind(specs, tables) -> dict` | 只校验 + 绑表、不建索引（已建好索引的场景用） |
 | `specs_of` | `specs_of(schema, *, registry=None) -> list` | schema 需要右表建索引的规格列表（按 `$lookup` 出现顺序；槽位号即下标） |
 
-`dcg/__init__.py` 另导出 `__version__`（`"2.4.0"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
+`dcg/__init__.py` 另导出 `__version__`（`"2.5.0"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
 
 > 安全注解：schema 是**构建期可信输入**。反引号段与 `py{}` 块被原样嵌入产物并在运行期执行任意 Python——`ast.parse` 只约束语法，不拦 `open()` / `__import__`；`Registry` 按 qualname 导入，只支持模块级可导入的函数（lambda/闭包在 build 期报 `Unsupported`）。详见 §3.1（Registry 公开面）、§3.8（反引号段与 `py{}`）与 §7。
 
@@ -915,7 +915,7 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 |---|---|---|
 | 路径长度 | 不限：`$.a.b.c.d`、`$.5.a.1.b` 都编成下标链 | 行必须是 dict/对象 |
 | 字段引用 | 裸标识符 = 本行字段；`$.` 链里的字段名、动态下标段字段名同样构成依赖（`$字段名` 是变量形态，不是字段引用，见 §3.4 的 `$v` 行） | 未声明 → build 期 `SchemaError` |
-| 函数支持 | A 类 55 / B 类 6 / C 类 4（§3.5） | 编成对应 helper 或内联（见 §4.4） |
+| 函数支持 | A 类 55 / B 类 7 / C 类 4（§3.5） | 编成对应 helper 或内联（见 §4.4） |
 | 反引号 | 任意 Python 执行，不是沙箱；build 期只 `ast.parse` | 不安全能力，需在文档中如实声明 |
 | 非确定函数 | 支持；产物可复现、结果不可复现 | 用注入固定源复跑（§3.7） |
 | 输出形状 | 编译期常量，不可运行期切换 | 要多种输出就 build 多个产物 |

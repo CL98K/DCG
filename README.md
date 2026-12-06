@@ -11,7 +11,7 @@
 
 - 冻结契约：[DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>)（schema 规格、表达式语义、公开 API、能力边界、错误信息格式）
 - 设计与取舍：[DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>)（整体设计方案、架构、关键决策与能力边界）
-- JSONata 语法：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 64 个函数 + 263 条可执行语料）
+- JSONata 语法：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 65 个函数 + 264 条可执行语料）
 - 验收与证据：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在没有 C 编译器、或装了 C 编译器但没装 Cython 包时 SKIP，不阻塞；CI 属后者）
 
 ---
@@ -72,7 +72,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.4.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.5.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -518,12 +518,12 @@ def run(_d,tables=None):
 | `$.名` / `$.数字` | 路径取字段（`.`） | `$.sku` → `R['sku']`；`$.5.a.1` → `R[5]['a'][1]` |
 | `名称` | 裸标识符 = 已声明字段 | `qty * price` → `(qty*price)` |
 | `$.名[下标]` | 动态下标（下标是字段或表达式） | 两层判定：①字段级 `optional`/`default` 决定下标访问——承载该下标的字段声明了 `optional`/`default` 时，整个下标访问走 `_ix_get(base, idx)`（基座同样走 `_ix_get`，不走 `.get` 快链）；required 字段内联裸下标 `R['a'][i]`（越界/缺键/类型不符即真实异常）；②`idx` 写裸名 `i` 时行首按字段绑定（`i=R['i']`），写路径 `$.i` 时发 `R['i']`（在 `_ix_get` 里是 `_ix_get(R,'i')`）。`$i` 是变量形态，构建期报 `SchemaError` |
-| `$函数名(...)` | JSONata 函数调用（A/B/C 三类去重共 64 个，见 §3.4），路径读值类型不可证 → `_up(R['sku'])`；同一路径多处引用且所在位置有行首语句（`shape:"list"` 的行循环）时行首绑定 `_sku` 后发 `_up(_sku)`（`shape:"rows"` 整行压成一条推导式，没有行首语句可落）；裸名声明具体 `type` 才发内建方法 `sku.upper()`，声明 `any` 发 `_up(sku)` | `$sum($.xs)` → `_sm(R['xs'])`；裸名 `xs`（`type:"list"`）→ `_sm(xs)`；`$count` 等可证类型的函数才内联：`$count` 裸名 list 且 required → `len(xs)`，路径/any/optional → `_ct(...)`；`$length` 裸名 str → `len(...)`；`$uppercase` 裸名 str → `.upper()` |
+| `$函数名(...)` | JSONata 函数调用（A/B/C 三类去重共 65 个，见 §3.4），路径读值类型不可证 → `_up(R['sku'])`；同一路径多处引用且所在位置有行首语句（`shape:"list"` 的行循环）时行首绑定 `_sku` 后发 `_up(_sku)`（`shape:"rows"` 整行压成一条推导式，没有行首语句可落）；裸名声明具体 `type` 才发内建方法 `sku.upper()`，声明 `any` 发 `_up(sku)` | `$sum($.xs)` → `_sm(R['xs'])`；裸名 `xs`（`type:"list"`）→ `_sm(xs)`；`$count` 等可证类型的函数才内联：`$count` 裸名 list 且 required → `len(xs)`，路径/any/optional → `_ct(...)`；`$length` 裸名 str → `len(...)`；`$uppercase` 裸名 str → `.upper()` |
 | `function($x){ ... }` | 函数字面量（只作为 B 类高阶函数的回调） | `$map($.xs, function($x){ $x * 2 })` → `[_ml(x,2) for x in r['xs']]`（未用 `$position()`；使用 `$position()` 时才发 `_mp(..., lambda x,i: ...)`） |
 | `` `...` `` | 反引号：内联 Python 表达式 | `` `str($.5.a.1) + str(hourB)` `` |
 | `#` / `@` / `~>` / `..` / 正则 / `^` / `\|...\|` / `{k:v}` / `$eval` / `$$` | 位置绑定、join 绑定、变换、范围、正则、排序、分组、运行期求值、整篇文档根 | 一律 `Unsupported`（DCG 接口实现细节文档 §3.9）；`$$` 在 jx 编译层就拒绝 |
 
-逐行函数白名单（DCG 接口实现细节文档 §3.4）摘要见 §3.4；三类函数共 64 个（A 类行内 55 / B 类高阶 6 / C 类非确定 4；`$sort` 同属 A/B，去重后 55+6+4−1=64），全部在 `dcg/jx/policy.py` 里按名字归类。其中 `$indexOf(str, sub)` 返回子串首次出现的字符位置（0 起）、找不到返回 `-1`，左侧不是字符串或任一侧是 undefined/null 时返回 undefined。它与动态下标是两件事：`$.a[b]` 在产物里直接发 `R['a'][b]`（`b` 是已声明字段）。
+逐行函数白名单（DCG 接口实现细节文档 §3.4）摘要见 §3.4；三类函数共 65 个（A 类行内 55 / B 类高阶 7 / C 类非确定 4；`$sort` 同属 A/B，去重后 55+7+4−1=65），全部在 `dcg/jx/policy.py` 里按名字归类。其中 `$indexOf(str, sub)` 返回子串首次出现的字符位置（0 起）、找不到返回 `-1`，左侧不是字符串或任一侧是 undefined/null 时返回 undefined。它与动态下标是两件事：`$.a[b]` 在产物里直接发 `R['a'][b]`（`b` 是已声明字段）。
 
 ### 3.2 反引号内联 Python
 
@@ -604,7 +604,7 @@ expr: py{ let t = `$`; return t + 10 }
 | 类别 | 数量 | 函数 / 构造 |
 | --- | --- | --- |
 | A 类·行内函数 | 55 | 字符串 25：`$string $uppercase $lowercase $trim $pad $contains $split $join $substring $substringBefore $substringAfter $replace $length $base64encode $base64decode $encodeUrlComponent $decodeUrlComponent $formatNumber $formatBase $indexOf $encodeUrl $decodeUrl $formatInteger $parseInteger $match`；数值 12：`$number $abs $floor $ceil $round $sqrt $power $sum $min $max $average $distinct`；布尔/类型 4：`$boolean $not $exists $type`；数组与对象 12：`$count $append $reverse $sort $merge $keys $values $lookup $spread $single $zip $clone`；时间 2：`$fromMillis $toMillis` |
-| B 类·高阶函数 | 6 | `$map $filter $reduce $each $sift $sort`（回调必须是函数字面量 `function($x[, $i]){ ... }`；`$position()` 只在回调体内可用） |
+| B 类·高阶函数 | 7 | `$map $filter $reduce $each $sift $groupby $sort`（回调必须是函数字面量 `function($x[, $i]){ ... }`；`$position()` 只在回调体内可用；`$groupby` 按回调返回的键分组，键按首见顺序） |
 | C 类·非确定函数 | 4 | `$now() $millis() $random() $shuffle(...)`（结果不可复现；时钟/随机源可替换，见本文 §3.6） |
 | 永久拒绝 | 10 个键 / 13 条现象 | `$eval` 与语法构造：区间 `a..b`、正则 `/re/`、位置绑定 `#`、join 绑定 `@`、排序 `^`、变换 `~>`/`\|...\|`、`reduce` 路径阶段 `{k:v}`、分组/聚合 `{...}`、不支持的路径形态（分组/字面量/调用的结果再接路径段、`$`/`$$` 当路径下标）、`$eval(...)` 本身 |
 
@@ -612,9 +612,9 @@ expr: py{ let t = `$`; return t + 10 }
 
 ```text
 A 类行内函数:               55
-B 类高阶函数:               ['$each', '$filter', '$map', '$reduce', '$sift', '$sort']
+B 类高阶函数:               ['$each', '$filter', '$groupby', '$map', '$reduce', '$sift', '$sort']
 C 类非确定函数:              ['$millis', '$now', '$random', '$shuffle']
-合计（$sort 同属 A/B，去重）:   64
+合计（$sort 同属 A/B，去重）:   65
 永久拒绝构造:                ['bind_join', 'bind_pos', 'eval', 'group', 'path', 'range', 'reduce', 'regex', 'sort', 'transform']
 ```
 
@@ -1265,7 +1265,7 @@ print(tables["customers"].s0.gv(1, "region"))           # 'N'
 
 ### 5.7 性能
 
-独立基准 `evidence/join_bench.py` 覆盖右表 1 000 / 10 000 / 1 000 000 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。左表 50 000 行、Python 3.12.16、DCG 2.4.0、run `47089325232`（head `43a3a9e`，`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
+独立基准 `evidence/join_bench.py` 覆盖右表 1 000 / 10 000 / 1 000 000 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。左表 50 000 行、Python 3.12.16、run `47089325232`（head `43a3a9e`，产物标记 2.4.0，`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
 
 | 右表行数 | 简单（`simple_n1`） | 复杂（`chain2` / `composite_key` / `range_pred` / `agg1n`） |
 |---|---|---|
@@ -1290,7 +1290,7 @@ python -X utf8 evidence/join_bench.py --ci --full --json join-bench.json   # 含
 | 能力 | 现状 | 证据 |
 | --- | --- | --- |
 | 深路径（expr / 反引号 / `value` 全侧） | ✅ 任意深度（`$.a.b.c.d` → `R['a']['b']['c']['d']`），不要求用嵌套 `fields` | `compile_expr` 实跑 / `tests/` |
-| 批量 / 高阶 / 非确定函数 | ✅ 64 个（A 55 / B 6 / C 4，`$sort` 同属 A/B，去重 55+6+4−1=64） | §3.4、`examples/jx/12_funcs.jx` |
+| 批量 / 高阶 / 非确定函数 | ✅ 65 个（A 55 / B 7 / C 4，`$sort` 同属 A/B，去重 55+7+4−1=65） | §3.4、`examples/jx/12_funcs.jx` |
 | 前向引用 / 依赖求值 | ✅ 声明顺序任意；计算按字段依赖拓扑序（同层按声明序 tie-break），输出仍按声明序；环在 build 期报 `SchemaError` | `tests/test_codegen_snapshot.py` |
 | `before` / `after` / `trace` | ✅ 已接线（见 §4.1、§4.2） | 产物实跑 |
 | `value` 路径的空段 | ✅ 冗余点号被容忍并归一（不是静默丢弃）：`"$..a"` / `"$.a."` / `"$.a..b"` 分别解析成 `("a",)` / `("a",)` / `("a","b")`，`expr` 侧同类写法被拒绝（`$..a` 报"不支持的路径形态"） | `dcg.validate` 实跑 |
@@ -1417,7 +1417,7 @@ python -m dcg.build schema.json -o out --inline-all    # CLI
 | 验证 | 结果 |
 | --- | --- |
 | 全量测试 `python -X utf8 -m pytest tests/ -p no:cacheprovider` | 全部通过（规模与结果只登记在 `验收报告.md` §3.1，本文不复述） |
-| JSONata 语料（`examples/jx/*.jx`） | 263 条，逐条真实执行（解析/执行层 `tests/jx_corpus.py`） |
+| JSONata 语料（`examples/jx/*.jx`） | 264 条，逐条真实执行（解析/执行层 `tests/jx_corpus.py`） |
 | 冻结 conformance（`tests/fixtures/conformance.json`） | 50/50 编译、3/3 拒绝 |
 | 静态验收门禁 `python evidence/accept.py` | 17 PASS / 0 FAIL / 0 SKIP（没有 C 编译器、或装了 C 编译器但没装 Cython 包时 16 PASS / 0 FAIL / 1 SKIP，不阻塞；CI 属后者） |
 | 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |

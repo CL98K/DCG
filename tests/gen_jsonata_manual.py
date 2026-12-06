@@ -514,6 +514,7 @@ HO_ACCEPT = {
     "$sift": "$sift(v, function($x){ $x })",
     "$reduce": "$reduce(v, function($a, $b){ $a + $b })",
     "$sort": "$sort(v)",
+    "$groupby": "$groupby(v, function($x){ $x })",
 }
 for _f in sorted(HO):
     check_accept(HO_ACCEPT[_f])

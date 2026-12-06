@@ -1993,6 +1993,32 @@ def _sf(o, f):
         return UNDEF
 
 
+def _gb(a, f):
+    """`$groupby(array, function($v,$i){...})`：按回调返回的键分组。
+    返回 `{键: [元素, ...]}`，键按首次出现顺序；键用 `_S` 归一为 JSONata 对象键
+    （只能是字符串），因此 `1` 与 `'1'` 落在同一组。回调返回 undefined 的元素被丢弃。
+    与 `$map`/`$filter` 同族：入口同 `_mp` 一样把标量提升为单元素数组，`a` 为
+    undefined 时整体返回 undefined。
+    """
+    if a is UNDEF:
+        return UNDEF
+    try:
+        len(a)
+    except TypeError:
+        a = (a,)
+    out = {}
+    for i, v in enumerate(a):
+        k = f(v, i)
+        if k is UNDEF:
+            continue
+        kk = _S(k)
+        try:
+            out.setdefault(kk, []).append(v)
+        except TypeError:  # 键不可哈希（`_S` 对未知类型才可能发生）
+            out.setdefault(str(kk), []).append(v)
+    return out
+
+
 # ---------------------------------------------------- 非确定函数（C 类）
 class _Clock:
     """可替换时钟：``dcg.runtime.CLOCK.now_ms`` 返回 epoch 毫秒。"""
@@ -3036,7 +3062,7 @@ HELPERS = {
     "_so": _so, "_ds": _ds, "_mg": _mg, "_ky": _ky, "_vl": _vl, "_lk": _lk,
     "_sr": _sr, "_sg": _sg,
     # 高阶函数（B 类）
-    "_mp": _mp, "_fi": _fi, "_rd": _rd, "_ea": _ea, "_sf": _sf,
+    "_mp": _mp, "_fi": _fi, "_rd": _rd, "_ea": _ea, "_sf": _sf, "_gb": _gb,
     # 非确定函数（C 类）与输入归一化
     "_nw": _nw, "_ms": _ms, "_rn": _rn, "_sh": _sh, "_RW": _RW,
     # 数据级钩子守卫

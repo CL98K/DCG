@@ -85,6 +85,7 @@ _OPS = {
 _HIGHER = {
     "$map": ("_mp", 2), "$filter": ("_fi", 2), "$reduce": ("_rd", 2),
     "$each": ("_ea", 2), "$sift": ("_sf", 2), "$sort": ("_so", 2),
+    "$groupby": ("_gb", 2),
 }
 
 #: 不走 `_FN` 表、由 `_Gen.call()` 里的专用分支编译的算子（语法与普通函数不同，

@@ -166,15 +166,15 @@ def _ser_dummy(x):                            # pragma: no cover - 永不调用
 
 # ------------------------------------------------------------ runtime 计数
 def test_runtime_helper_count_matches_contract():
-    """契约：98 个 helper、`__all__` 107 个名字。
+    """契约：99 个 helper、`__all__` 109 个名字。
 
     `_hb` / `_ha` 是 `before` / `after` 数据级钩子的返回值守卫（见
     `dcg/runtime.py` 的「数据级钩子守卫」段），把 undefined 从钩子口上挡住；
     `_xp` 是 `output.expand` 的行展开（见「行展开」段）。
     """
-    assert len(rt.HELPERS) == 98, f"HELPERS 现在是 {len(rt.HELPERS)} 个"
+    assert len(rt.HELPERS) == 99, f"HELPERS 现在是 {len(rt.HELPERS)} 个"
     assert len(rt.SOURCE) == len(rt.HELPERS)
-    assert len(rt.__all__) == 108, f"__all__ 现在是 {len(rt.__all__)} 个"
+    assert len(rt.__all__) == 109, f"__all__ 现在是 {len(rt.__all__)} 个"
 
 
 def test_runtime_needs_math_matches_contract():
@@ -184,9 +184,9 @@ def test_runtime_needs_math_matches_contract():
 
 # ------------------------------------------------------------ jx 分类计数
 def test_jx_policy_counts_match_contract():
-    """契约：A 类 55、B 类 6、C 类 4、结构性拒绝 10。"""
+    """契约：A 类 55、B 类 7、C 类 4、结构性拒绝 10。"""
     assert len(policy.ROW_FUNCS) == 55, f"ROW_FUNCS 现在是 {len(policy.ROW_FUNCS)}"
-    assert len(policy.HIGHER_ORDER) == 6, sorted(policy.HIGHER_ORDER)
+    assert len(policy.HIGHER_ORDER) == 7, sorted(policy.HIGHER_ORDER)
     assert len(policy.NONDETERMINISTIC) == 4, sorted(policy.NONDETERMINISTIC)
     assert len(policy.STRUCTURAL) == 10, sorted(policy.STRUCTURAL)
 
@@ -204,14 +204,14 @@ def test_every_sentinel_not_in_helpers():
 
 
 def test_document_function_total_is_dedup_union():
-    """文档写的「64 个函数」= 三张表去重并集（55 + 6 + 4 − 1 个重复的 `$sort`）。"""
+    """文档写的「65 个函数」= 三张表去重并集（55 + 7 + 4 − 1 个重复的 `$sort`）。"""
     total = len(set(policy.ROW_FUNCS) | set(policy.HIGHER_ORDER)
                 | set(policy.NONDETERMINISTIC))
-    assert total == 64, f"三表并集现在是 {total} 个"
+    assert total == 65, f"三表并集现在是 {total} 个"
     overlap = set(policy.ROW_FUNCS) & set(policy.HIGHER_ORDER)
     assert overlap == {"$sort"}, f"意外重叠：{sorted(overlap)}"
-    assert "64 个函数" in _read("README.md"), "README 没写 64 个函数"
-    assert "共 64 个" in _read("JSONata 语法.md"), "语法文档没写 64 个函数"
+    assert "65 个函数" in _read("README.md"), "README 没写 65 个函数"
+    assert "共 65 个" in _read("JSONata 语法.md"), "语法文档没写 65 个函数"
 
 
 def test_syntax_doc_has_no_open_defects():
@@ -328,9 +328,9 @@ def test_accept_gate_mirror_is_in_sync():
     """
     src = _read("evidence", "accept.py")
     assert "def g_docs_consistency()" in src, "accept.py 缺少文档一致性门"
-    assert len(policy.ROW_FUNCS) == 55 and len(policy.HIGHER_ORDER) == 6
+    assert len(policy.ROW_FUNCS) == 55 and len(policy.HIGHER_ORDER) == 7
     assert len(policy.NONDETERMINISTIC) == 4
-    assert len(rt.HELPERS) == 98 and len(rt.__all__) == 108
+    assert len(rt.HELPERS) == 99 and len(rt.__all__) == 109
     # Cython 两条门禁必须还在；且「缺 C 编译器、或没装 Cython 包时可跳过」只允许给端到端那条
     assert "def g_cython_product_shape()" in src, "accept.py 缺少 Cython 产物形态门"
     assert "def g_cython_bench()" in src, "accept.py 缺少 Cython 端到端门"

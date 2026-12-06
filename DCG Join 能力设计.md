@@ -357,7 +357,7 @@ def run(_d, tables=None):
 | run | `47089325232`（`workflow_dispatch` + `full=true`，head `43a3a9e`） |
 | job / artifact | `join-bench` / `join-bench`（`join-bench.json`） |
 | runner | `ubuntu-latest`（`Linux-7.0.0-1020-azure-x86_64-with-glibc2.43`） |
-| Python / DCG | 3.12.16 / 2.4.0 |
+| Python / DCG | 3.12.16 / 2.5.0 |
 | 规模 | 左表 50 000 行；右表 1 000 / 10 000 / 1 000 000；`repeat=3`（`--full` 档与 CI 档同一采样数） |
 | 采样口径 | `meta.gc_disabled = true`；右表 > 20 万行时 warmup 2 次；`meta.fanout = 50` |
 | 内存预检 | `meta.avail_mem_mb = 6412.8`（取 `min(物理可用, cgroup 限额)`），`meta.mem_limit_rows = 200000`、`meta.bytes_per_row = 420` |
@@ -443,7 +443,7 @@ def run(_d, tables=None):
 - 3–7 参形态需要 DCG ≥ 2.2.3；更早版本读到会报参数个数错误。
 - 风险：产物依赖私有名 `dcg.table._tm`。 生成码是 `from dcg.table import _tm as _dot`，`_tm` 一旦改名，所有已生成的含表连接产物立即 `ImportError`。要么把 `_tm` 转为公开别名并长期保留，要么接受「产物必须重新生成」的约定——2.2.3 采用后者，因此该名不得随意改。
 - `generate(..., cython=True)` 对含表连接的 schema：仍生成 Cython 形态，但 `$lookup` 走 runtime helper（Python 层调用），不承诺额外加速。
-- `runtime.HELPERS` 当前 98 项、`runtime.__all__` 当前 108 项；`_xp` 是 `output.expand` 的 helper。只有 `HELPERS` 那 98 项参与 `runtime_helper_hash`（经 `runtime.SOURCE`，按键名排序流式喂进同一条 sha1）；`__all__` 比 `SOURCE` 多出的 10 个名字是常量与元数据，不进指纹。增减任一 helper 都会波及所有产物的校验。
+- `runtime.HELPERS` 当前 99 项、`runtime.__all__` 当前 109 项；`_xp` 是 `output.expand` 的 helper。只有 `HELPERS` 那 99 项参与 `runtime_helper_hash`（经 `runtime.SOURCE`，按键名排序流式喂进同一条 sha1）；`__all__` 比 `SOURCE` 多出的 10 个名字是常量与元数据，不进指纹。增减任一 helper 都会波及所有产物的校验。
 
 ## 10. 测试清单
 

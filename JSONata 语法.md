@@ -1,18 +1,18 @@
 # JSONata 语法（DCG 支持范围与示例）
 
 > 读者：使用 DCG 编写 schema 的开发者
-> 定位：本文是 DCG 支持的 JSONata 子集**唯一权威清单**：核心分类给出写法/输入/结果；完整 64 函数清单见 §16.1，逐函数实测见验收报告 §4.2 与 examples/jx/12_funcs.jx；实现必须与本文一致。
+> 定位：本文是 DCG 支持的 JSONata 子集**唯一权威清单**：核心分类给出写法/输入/结果；完整 65 函数清单见 §16.1，逐函数实测见验收报告 §4.2 与 examples/jx/12_funcs.jx；实现必须与本文一致。
 > 范围：只讲表达式层的支持范围与示例；schema 结构、产物形态、字符预算见 `DCG 整体设计方案与架构文档.md`，接口细节见 `DCG 接口实现细节文档.md`。
 
 ## 0. 一页速览
 
 | 问题 | 答案 |
 |---|---|
-| 本文是什么 | DCG 支持的 JSONata 子集：核心分类给出写法/输入/结果；完整 64 函数清单见 §16.1，逐函数实测见验收报告 §4.2 与 examples/jx/12_funcs.jx |
-| 支持范围 | 64 个函数：A 类行内 55 / B 类高阶 6 / C 类非确定 4（`$sort` 同属 A/B）；永久不支持的构造见 §16.2；想扩展内置算子见 §17，想在不改引擎的前提下接入自己的函数见架构文档 §7.6 |
+| 本文是什么 | DCG 支持的 JSONata 子集：核心分类给出写法/输入/结果；完整 65 函数清单见 §16.1，逐函数实测见验收报告 §4.2 与 examples/jx/12_funcs.jx |
+| 支持范围 | 65 个函数：A 类行内 55 / B 类高阶 7 / C 类非确定 4（`$sort` 同属 A/B）；永久不支持的构造见 §16.2；想扩展内置算子见 §17，想在不改引擎的前提下接入自己的函数见架构文档 §7.6 |
 | 用在哪里 | schema 的 `expr` 表达式、`value` 取值路径、反引号段，以及 `py{}` 块内部的表达式层 |
 | 求值模型 | 按行求值：表达式在 build 期编译进生成码，运行期无解释器；字段按依赖关系求值、前向引用合法 |
-| 怎么验证 | 语料 263 条例样逐条 `dcg.generate` → `exec` → `run`；正文手写维护（不做逐字节比对）；语料计数以 §18 覆盖统计的合计行为权威 |
+| 怎么验证 | 语料 264 条例样逐条 `dcg.generate` → `exec` → `run`；正文手写维护（不做逐字节比对）；语料计数以 §18 覆盖统计的合计行为权威 |
 | 从哪看起 | §1 阅读前须知（1.1 undefined 与 null / 1.2 `$name` 与读值规则 / 1.3 裸名与产物形态 / 1.4 与 JSONata 2.2.2 的显式偏离）→ §2–§9 语法分类 → §10 数组与对象函数 → §11 表连接（`$lookup`）→ §12–§13 高阶 / 非确定函数 → §14–§15 内联 Python → §16 函数能力总览 → §17 怎么扩展内置算子 → §18 覆盖统计 → §19 缺陷与回归 |
 
 ## 1. 阅读前须知
@@ -528,7 +528,7 @@ schema = {
 |---|---|---|
 | `$lookup($.o, 'a')` | `$.o.a` | 单键取对象值；缺键按读值口径走（required 抛 `KeyError`，`optional` 得 `undefined`） |
 | `$lookup($.o, 'a')`（`o` 可能为 `null`） | `$.o.a` + 字段声明 `optional: true` | 要容错就声明 `optional`，不要靠两参形态的宽松语义 |
-| `$lookup($.items, 'a')`（数组逐元素收集） | `$map($.items, function($v){ $v.a })` | 逐元素取键；DCG 不做单值塌缩，结果恒为数组 |
+| `$lookup($.items, 'a')`（数组逐元素收集） | `$map($.items, function($v){ $v['a'] })` | 逐元素取键；DCG 不做单值塌缩，结果恒为数组。回调形参不能当路径基座：`$v.a` 会在编译期报「不支持的路径」（路径只支持 `$` 起头），取键须写成常量下标 `$v['a']` |
 | `$lookup($.o, $.k)`（键名是变量） | `$.o[$.k]` | 动态下标只属于表达式侧（`value` 侧写不了） |
 
 迁移后语义差异只有两处：不再有「数组入参自动逐元素收集」（要显式 `$map`），不再有「未命中给 `undefined`、空数组给 `[]` 的混合口径」（路径缺键的口径由 `optional` 决定）。
@@ -616,7 +616,7 @@ rt.RANDOM = FixedRandom()
 
 ## 16. 函数能力总览与边界
 
-### 16.1 支持的函数（共 64 个）
+### 16.1 支持的函数（共 65 个）
 
 A 类在行内直接求值（可接收字面量数组或行内数组值）；B 类的回调写成 `function($v){...}`，函数体是单条表达式、可以内含 `py{}`；C 类结果不可复现，但产物代码仍可复现（见 §13）。
 
@@ -629,11 +629,11 @@ A 类在行内直接求值（可接收字面量数组或行内数组值）；B �
 | A 类｜布尔 | `$boolean`、`$exists`、`$not`、`$type` | 4 | — |
 | A 类｜数组与对象 | `$append`、`$average`、`$clone`、`$count`、`$distinct`、`$keys`、`$lookup`、`$merge`、`$reverse`、`$single`、`$sort`、`$spread`、`$values`、`$zip` | 14 | `$distinct`（纯 int 序列且 n≥8）；`$zip`（恰好两列且每列 n≥192：1.3× 门槛下 192/208/224/256/288/320/352/383 逐档实测 1.451/1.488/1.519/1.470/1.539/1.602/1.561/1.610×，字符串列 1.46–1.52×；旧值 384 在该带只有 0.920×，故 2026-11 由 384 下调到 192。三列起 Rust 的收益被 Python 侧的行构造摊薄，n=512 只有 1.46–1.57×、四列以上 1.28–1.41×，且三列 n=192–320 仅 0.989–0.999×，故严格两列才走）；`$clone`（容器且本层宽度达标；dict `_CL_MIN_DICT=2`（宽 2 即 1.81–2.18×）、list/tuple `_CL_MIN_SEQ=8`（宽 4 只是压线 1.48–1.71×、宽 8 才 1.57–1.99×；1.3× 重测宽度 5/6/7 只有 0.78–0.94×，故不下调）） |
 | A 类｜时间 | `$fromMillis`、`$toMillis` | 2 | `$toMillis`（单次调用即走，域外回退）；`$fromMillis`（仅无 picture 的默认 ISO8601 形态；带 picture 时全部走 Python，因 Rust 侧分量/宽度/名字规则未对齐 2.2.2） |
-| B 类｜高阶 | `$each`、`$filter`、`$map`、`$reduce`、`$sift`、`$sort` | 6 | — |
+| B 类｜高阶 | `$each`、`$filter`、`$groupby`、`$map`、`$reduce`、`$sift`、`$sort` | 7 | — |
 | C 类｜非确定 | `$millis`、`$now`、`$random`、`$shuffle` | 4 | — |
-| **合计** | — | **65**（去重 64，`$sort` 同属 A/B） | 16 个 |
+| **合计** | — | **66**（去重 65，`$sort` 同属 A/B） | 16 个 |
 
-> 64 个算子逐个的可运行样例（expr / 输入行 / 实测结果）见 §16.5；本节及 §10–§13 只挑语义要点展开。
+> 65 个算子逐个的可运行样例（expr / 输入行 / 实测结果）见 §16.5；本节及 §10–§13 只挑语义要点展开。
 
 > `$lookup` 的口径在 2.2.3 变了：它仍在 A 类｜数组与对象里（个数不变），但只服务表连接的 4–7 参形态（§11）；两参对象取键已移除，属显式偏离（§1.4 第 9 条）。因此 §16.5 的 `$lookup` 样例给的是表连接形态，需要 `run(data, tables=...)` 注入右表。
 
@@ -710,7 +710,7 @@ A 类在行内直接求值（可接收字面量数组或行内数组值）；B �
 
 该白名单只挡语法，不是安全沙箱（块内仍可调用 `open` 等内置）。
 
-### 16.5 逐算子使用样例（64 个全覆盖）
+### 16.5 逐算子使用样例（65 个全覆盖）
 
 每个内置算子一条在真实引擎上跑过的样例：`expr` 与 `row` 可直接粘进 schema 的
 `value`/`expr` 字段，右栏是那次运行的实测返回值（生成器 `examples/jx/16_new_funcs.jx`
@@ -776,6 +776,7 @@ A 类在行内直接求值（可接收字面量数组或行内数组值）；B �
 | `$toMillis` | `$toMillis(s)` | `{'s': '1970-01-01T00:00:01Z'}` | `1000` | ISO8601 转毫秒 |
 | `$each` | `$each(o, function($v, $k) {$k & '=' & $v})` | `{'o': {'a': 1}}` | `['a=1']` | 按键值对回调查（`$sort` 见上行两条） |
 | `$filter` | `$filter(xs, function($v) {$v > 1})` | `{'xs': [1, 2, 3]}` | `[2, 3]` | 保序过滤 |
+| `$groupby` | `$groupby(xs, function($v) {$v % 2 = 0 ? 'even' : 'odd'})` | `{'xs': [1, 2, 3, 4]}` | {'odd': [1, 3], 'even': [2, 4]} | 按回调返回的键分组，键按首次出现顺序 |
 | `$map` | `$map(xs, function($v) {$v * 2})` | `{'xs': [1, 2]}` | `[2, 4]` | 逐元素映射 |
 | `$reduce` | `$reduce(xs, function($a, $b) {$a + $b})` | `{'xs': [1, 2, 3]}` | `6` | 折叠求和 |
 | `$sift` | `$sift(o, function($v) {$v > 1})` | `{'o': {'a': 1, 'b': 2}}` | `{'b': 2}` | 按键值过滤对象 |
@@ -808,7 +809,7 @@ A 类在行内直接求值（可接收字面量数组或行内数组值）；B �
 
 ### 17.2 现行 15 个运算符级/单参 helper + 1 个旧/备用实现（_pg）：纯 EAFP 骨架
 
-算子的语义实现在 `dcg/runtime.py`：现行 15 个被生成器真实产出，另有 1 个备用实现 `_pg`（`$power` 的备用实现，当前生成器不产出；`$power` 兜底是 `_pw`，`math.pow`，float）。本表只覆盖运算符级/单参 helper；函数级 helper（`_ro`/`_sq`/`_sm`/`_mn`/`_mx`/`_av` 等）不在本表，`$not` 的 `_nt` 也属函数级 helper，因此不在下面的一元行里；完整 98 项名单见《DCG 接口实现细节文档》§4.4。
+算子的语义实现在 `dcg/runtime.py`：现行 15 个被生成器真实产出，另有 1 个备用实现 `_pg`（`$power` 的备用实现，当前生成器不产出；`$power` 兜底是 `_pw`，`math.pow`，float）。本表只覆盖运算符级/单参 helper；函数级 helper（`_ro`/`_sq`/`_sm`/`_mn`/`_mx`/`_av` 等）不在本表，`$not` 的 `_nt` 也属函数级 helper，因此不在下面的一元行里；完整 99 项名单见《DCG 接口实现细节文档》§4.4。
 
 | 族 | helper | 失败结局 |
 |---|---|---|
@@ -839,14 +840,14 @@ def _ad(a, b):
 
 | 步骤 | 位置 | 必须做的事 |
 |---|---|---|
-| 1 实现 | `dcg/runtime.py` 加 `def _xx(...)`，登记进 `HELPERS`（现有 98 项，新增后 99 项；其中 `_pg`、`_b` 是不产出的旧/备用实现，保留不动） | 纯 EAFP 骨架（§17.2）；满足 §17.6 的 undefined 硬约束；失败文案用模块级常量 |
-| 2 能力表 | `dcg/jx/policy.py` 的 `ROW_FUNCS`（A 类）/ `HIGHER_ORDER`（B 类）/ `NONDETERMINISTIC`（C 类） | 归类见 §17.5；改完并集计数会变（现 64），文档与测试里的数字要同步 |
+| 1 实现 | `dcg/runtime.py` 加 `def _xx(...)`，登记进 `HELPERS`（现有 99 项，新增后 100 项；其中 `_pg`、`_b` 是不产出的旧/备用实现，保留不动） | 纯 EAFP 骨架（§17.2）；满足 §17.6 的 undefined 硬约束；失败文案用模块级常量 |
+| 2 能力表 | `dcg/jx/policy.py` 的 `ROW_FUNCS`（A 类）/ `HIGHER_ORDER`（B 类）/ `NONDETERMINISTIC`（C 类） | 归类见 §17.5；改完并集计数会变（现 65），文档与测试里的数字要同步 |
 | 3 发射 | `dcg/codegen.py` 的 `_FN`（函数名 → helper）+ `_OPS`（运算符 → helper）/ `_HIGHER`（高阶 → (helper, 回调参数个数)） | 有内建等价且能证明时进 `_inline_ok` / `_inline_text`（发裸代码），否则发 helper；`_RESERVED` 会自动并入 `_FN` / `_OPS` 的值，无需另改 |
 | 4 契约 | `tests/test_jx_policy.py` 的 `CONTRACT_3_4` 手抄清单 | 这份清单刻意与 policy 分开手写，用来发现两侧漂移；`test_whitelist_matches_contract_3_4` 断言相等 |
-| 5 语料 | `examples/jx/*.jx` 加 `=== 标题` 记录（现 16 个文件、263 例） | 每条例样都会被真实执行；§18 覆盖统计的计数随之变 |
-| 6 文档 | 本文 §2–§16（该算子所属类别）+ §16.1 的「共 64 个」+ README §3.4「支持度总览」 | 正文是手写的，直接改 `.md`；`tests/gen_jsonata_manual.py` 只是回填工具、不被任何测试调用，跑它会把手写正文覆盖回旧渲染结果 |
+| 5 语料 | `examples/jx/*.jx` 加 `=== 标题` 记录（现 16 个文件、264 例） | 每条例样都会被真实执行；§18 覆盖统计的计数随之变 |
+| 6 文档 | 本文 §2–§16（该算子所属类别）+ §16.1 的「共 65 个」+ README §3.4「支持度总览」 | 正文是手写的，直接改 `.md`；`tests/gen_jsonata_manual.py` 只是回填工具、不被任何测试调用，跑它会把手写正文覆盖回旧渲染结果 |
 
-配套的自检（不算「改动点」，但会立即打红）：`tests/test_docs_consistency.py` 钉住 `len(HELPERS) == 98`、`len(runtime.__all__) == 108`、A 类 55 / B 类 6 / C 类 4 / `STRUCTURAL` 10 个键、三表去重并集 64、`SOURCE_NEEDS_MATH == {"_fl","_ce","_sq"}`；`tests/test_codegen_snapshot.py` 逐名对拍 `SOURCE` 与 `HELPERS`。加一个算子必须同步改这些数字，否则「能力表 / 产物 / 文档 / 语料」四者之间必然对不上。
+配套的自检（不算「改动点」，但会立即打红）：`tests/test_docs_consistency.py` 钉住 `len(HELPERS) == 99`、`len(runtime.__all__) == 109`、A 类 55 / B 类 7 / C 类 4 / `STRUCTURAL` 10 个键、三表去重并集 65、`SOURCE_NEEDS_MATH == {"_fl","_ce","_sq"}`；`tests/test_codegen_snapshot.py` 逐名对拍 `SOURCE` 与 `HELPERS`。加一个算子必须同步改这些数字，否则「能力表 / 产物 / 文档 / 语料」四者之间必然对不上。
 
 ### 17.4 `HELPERS` / `SOURCE` / `__all__` / `SOURCE_NEEDS_MATH` 四个登记表
 
@@ -854,9 +855,9 @@ def _ad(a, b):
 
 | 名字 | 位置 | 是什么 | 新增 helper 时要做什么 |
 |---|---|---|---|
-| `HELPERS` | `dcg/runtime.py` 的 `HELPERS` 表 | 名字 → 真实 callable 的唯一实现表（98 项） | 必须加：漏加则产物 `from dcg.runtime import *` 拿不到它 |
+| `HELPERS` | `dcg/runtime.py` 的 `HELPERS` 表 | 名字 → 真实 callable 的唯一实现表（99 项） | 必须加：漏加则产物 `from dcg.runtime import *` 拿不到它 |
 | `SOURCE` | `dcg/runtime.py` 的 `SOURCE` 派生视图 | `{名字: inspect.getsource(fn)}` 的源码视图 | 自动派生，不用改；`_helper_source()` 取不到源码会立刻抛 `RuntimeError("无法取得 helper <名> 的源码: ...")`，绝不静默留空 |
-| `__all__` | `dcg/runtime.py` 的 `__all__` 派生面 | `import *` 的导出面（108 名） | 自动派生（`set(SOURCE) \| set(HELPERS) \| {"_cmp_ok"} \| 常量名`），不用改；写 `import *` 时下划线名默认不导出，所以表必须显式列出 |
+| `__all__` | `dcg/runtime.py` 的 `__all__` 派生面 | `import *` 的导出面（109 名） | 自动派生（`set(SOURCE) \| set(HELPERS) \| {"_cmp_ok"} \| 常量名`），不用改；写 `import *` 时下划线名默认不导出，所以表必须显式列出 |
 | `SOURCE_NEEDS_MATH` | `dcg/runtime.py` 的 `SOURCE_NEEDS_MATH` 常量 | 「会被内联、且源码依赖 `math`」的 helper 集合（`{"_fl","_ce","_sq"}`） | 不用改，也不许让生成器读它 —— 见下 |
 
 两条必须记住的判定：
@@ -871,7 +872,7 @@ def _ad(a, b):
 | 类别 | 白名单 | 回调 | 确定性 | 产物形态 | 例 |
 |---|---|---|---|---|---|
 | A 类行内 | `ROW_FUNCS` 55 个（字符串 25 / 数值 12 / 布尔其他 4 / 数组与对象 12 / 时间 2，`$sort` 同属 A/B） | 无 | 确定 | 可证时发裸代码（`len()`、`in`、切片），否则发 helper（`_FN` 映射） | `$length` `$sum` `$sort` |
-| B 类高阶 | `HIGHER_ORDER` 6 个 | 必须函数字面量，最多 2 个位置参数 | 确定 | `$map`/`$filter` 未使用 `$position()` 时去调用层发列表推导式（`[_ml(x,2) for x in xs]`），其余场景（用到 `$position()`、`$reduce`、`$each`、`$sift`、带比较器的 `$sort`）才 helper + lambda | `$map` `$filter` `$sort` |
+| B 类高阶 | `HIGHER_ORDER` 7 个 | 必须函数字面量，最多 2 个位置参数 | 确定 | `$map`/`$filter` 未使用 `$position()` 时去调用层发列表推导式（`[_ml(x,2) for x in xs]`），其余场景（用到 `$position()`、`$reduce`、`$each`、`$sift`、`$groupby`、带比较器的 `$sort`）才 helper + lambda | `$map` `$filter` `$sort` |
 | C 类非确定 | `NONDETERMINISTIC` 4 个 | 无（`$shuffle` 除外） | 不可复现 | 走 `rt.CLOCK` / `rt.RANDOM`，可注入固定实现 | `$now` `$millis` `$random` `$shuffle` |
 
 分组以 §16.1 为准，已核对：`$indexOf` 归字符串函数（`dcg/jx/policy.py` 的 `ROW_FUNCS` 注释与 §16.1 一致）。
@@ -894,15 +895,15 @@ def _ad(a, b):
 
 | 事实 | 值 | 断裂点（改了会红的地方） |
 |---|---|---|
-| runtime helper 数 | 98（`HELPERS`） | `tests/test_docs_consistency.py`（`len(HELPERS) == 98`） |
-| `runtime.__all__` 导出面 | 108 | 同上 |
-| 三个能力表的并集 | 64（55 + 6 + 4 − 1，`$sort` 同属 A/B，并集只计一次） | `tests/test_jx_policy.py`、`tests/test_docs_consistency.py` |
+| runtime helper 数 | 99（`HELPERS`） | `tests/test_docs_consistency.py`（`len(HELPERS) == 99`） |
+| `runtime.__all__` 导出面 | 109 | 同上 |
+| 三个能力表的并集 | 65（55 + 7 + 4 − 1，`$sort` 同属 A/B，并集只计一次） | `tests/test_jx_policy.py`、`tests/test_docs_consistency.py` |
 | 裸名函数别名 | `abs`, `bool`, `float`, `int`, `len`, `str`（`BARE_CALL_ALIASES`，6 个） | `tests/test_jx_policy.py` |
 | 结构构造永久拒绝 | `eval`, `range`, `regex`, `bind_pos`, `bind_join`, `sort`, `transform`, `reduce`, `group`, `path`（十类，10 个键，顺序同接口文档 §3.9；`$$` 另在 jx 层拒绝、`$x` 不在表内） | `tests/test_jx_policy.py` |
 | 需要 `math` 的 helper | `_fl` `_ce` `_sq`（`SOURCE_NEEDS_MATH`） | `tests/test_codegen_snapshot.py`、`tests/test_docs_consistency.py` |
 | 保留字段名 | `rows` `row` `r` `out` `ap` `_`（`_` 前缀整体禁用） | `dcg/schema.py::_check_fname` |
 | undefined 语义条数 | 6 条 | `dcg/runtime.py::UNDEFINED_SEMANTICS` |
-| 语料例数 | 263 例 / 16 个 `.jx` 文件 | `tests/test_jsonata_manual.py`、本文 §18 |
+| 语料例数 | 264 例 / 16 个 `.jx` 文件 | `tests/test_jsonata_manual.py`、本文 §18 |
 | 生成一次 `compile()` | 恰好 1 次 | `tests/test_codegen_snapshot.py` |
 
 ### 17.8 命名与产物纪律
@@ -935,12 +936,12 @@ def _ad(a, b):
 | 09_conditional.jx | 条件表达式 ? : | 6 |  |
 | 10_backtick.jx | 反引号内联 Python | 8 |  |
 | 11_rejected.jx | 编译期永久拒绝清单（DCG 接口实现细节文档 §3.10） | 23 |  |
-| 12_funcs.jx | 数组 / 高阶 / 字符串与数值函数（全部已支持） | 42 |  |
+| 12_funcs.jx | 数组 / 高阶 / 字符串与数值函数（全部已支持） | 43 |  |
 | 13_known_defects.jx | 仍然存在的缺陷（运行期错误结果 / 异常） | 0 |  |
 | 14_fixed_regressions.jx | 已修复（回归保护） | 33 | fixed 33 |
 | 15_py_block.jx | py{} 多语句代码块 | 34 |  |
 | 16_new_funcs.jx | 2.2.2 新增函数（$match / $zip / $clone / 两个 URL 编解码 / 整数与时间格式化） | 20 |  |
-| **合计** | 正常 230 ｜ 未实现(gap) 0 ｜ 仍存缺陷(defect) 0 ｜ 已修复(fixed) 33 | **263** |  |
+| **合计** | 正常 231 ｜ 未实现(gap) 0 ｜ 仍存缺陷(defect) 0 ｜ 已修复(fixed) 33 | **264** |  |
 <!-- gen:corpus-table:end -->
 
 ## 19. 已知缺陷与回归保护

@@ -64,10 +64,14 @@ ROW_FUNCS = frozenset(
 )
 
 # ---------------------------------------------------------------------------
-HIGHER_ORDER = frozenset({"$map", "$filter", "$reduce", "$each", "$sift", "$sort"})
+HIGHER_ORDER = frozenset(
+    {"$map", "$filter", "$reduce", "$each", "$sift", "$sort", "$groupby"}
+)
 
 #: 需要比较器的 ``$sort`` 之外，其余高阶函数的调用形态。
-_HIGHER_ORDER_BASE = frozenset({"$map", "$filter", "$reduce", "$each", "$sift"})
+_HIGHER_ORDER_BASE = frozenset(
+    {"$map", "$filter", "$reduce", "$each", "$sift", "$groupby"}
+)
 
 # ---------------------------------------------------------------------------
 NONDETERMINISTIC = frozenset({"$now", "$millis", "$random", "$shuffle"})

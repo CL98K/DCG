@@ -46,7 +46,8 @@ CONTRACT_3_4 = frozenset(
 )
 
 #: 手抄自 「B 类高阶」。
-CONTRACT_3_5_HO = frozenset({"$map", "$filter", "$reduce", "$each", "$sift", "$sort"})
+CONTRACT_3_5_HO = frozenset({"$map", "$filter", "$reduce", "$each", "$sift", "$sort",
+                            "$groupby"})
 
 #: 手抄自 「C 类非确定」。
 CONTRACT_3_5_NONDET = frozenset({"$now", "$millis", "$random", "$shuffle"})
