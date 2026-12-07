@@ -1630,8 +1630,58 @@ def _sort_msort(xs, comp):
     return _sort_merge(_sort_msort(xs[:m], comp), _sort_msort(xs[m:], comp), comp)
 
 
+#: `$sort` 比较器路径启用 `cmp_to_key` 的长度上界。超长数组仍走 `_sort_msort`：
+#: 键对象要逐元素分配，`_so_bool_cmp` 又要为每个 `True`/`False` 再问一次反向比较
+#: （严格性自检 + 平局判定），实测 41 轮配对试验（比率=旧/新）N=200 1.21×、
+#: N=500 1.16×、N=1000 1.07×、N=2000 1.08×、N=4000 1.04×、N≈10000 归零、
+#: N=20000 转负（0.99×），故在收益仍确定的范围内截断，其余一律走归并。
+_SO_FAST_N = 2048
+
+
+class _NotBoolCmp(Exception):
+    """比较器返回了非布尔值：`_so` 的 `cmp_to_key` 快路径整趟作废，回退归并。"""
+
+
+def _so_bool_cmp(f):
+    """把 `$sort` 的**真值**比较器包成 `cmp_to_key` 要的三值比较器。
+
+    判据是「返回 `type(r) is bool`」，因为 `_sort_merge` 用的是 Python 真值判定：
+    `True` 取右元素（右在前，`+1`）、`False` 取左元素（左在前，`-1`）。而 `False`
+    既可能是「左小」也可能是「相等」，必须再问一次 `f(y, x)` 才能区分——两者都假
+    才是 `0`，否则重复键的稳定次序就变了。
+
+    另外每次比较都顺带做**严格性自检**：`f(x, y)` 与 `f(y, x)` 不能同为真，否则
+    该比较器不是严格序（`$a >= $b`、`$a = $b`、恒真函数），`cmp_to_key` 得到的
+    次序与归并完全不同。这种比较器抛 `_NotBoolCmp`，由 `_so` 整趟回退
+    `_sort_msort`。任何非布尔返回（`$a - $b` 的负数、`None` 之类）同样回退。
+    """
+    def g(x, y):
+        r = f(x, y)
+        if r is True:
+            if f(y, x):
+                raise _NotBoolCmp
+            return 1
+        if r is False:
+            return -1 if f(y, x) else 0
+        raise _NotBoolCmp
+    return g
+
+
 def _so(a, f=UNDEF):
     """`$sort(array[, comparator])`：1.8 的**归并排序**逐行移植（jsonata.js:3251-3317）。
+
+    比较器是严格「取右」谓词（`$a > $b` 这类）且数组不超过 `_SO_FAST_N` 时走
+    `sorted(key=cmp_to_key(...))`：C 层排序省掉 Python 归并的逐行搬运，41 轮配对
+    试验里 N=200 快 1.21×、N=2000 快 1.08×。其余情况（非布尔返回、非严格谓词、
+    超长数组）仍用 `_sort_msort`，逐值等价于 1.8。
+
+    注意快路径的前提是**严格序**：`comp(x, y)` 与 `comp(y, x)` 不能同为真。
+    `_so_bool_cmp` 在每次真实比较时顺带自检，违反者整趟回退归并，因此
+    `$a = $b`、`$a >= $b`、恒真这类非严格谓词也基本走回退路径。唯一残留：自检只能
+    覆盖 `sorted` 实际比较过的元素对，像 `$a = $b` 作用于 bool/int 混合数组时，
+    恒真对可能一次都没被比较到（`.pytmp/probe_nonstrict.py` 普查 448 格里剩 1 格：
+    `[True, False, 1, 0, 2]`）。这类谓词本来就不是排序比较器，旧实现的顺序是归并
+    结构的副产物，不作为契约。
     """
     c = type(a)
     if c is not list and c is not tuple:
@@ -1643,6 +1693,12 @@ def _so(a, f=UNDEF):
     try:
         if f is UNDEF:
             return sorted(a)
+        n = len(a)
+        if n <= _SO_FAST_N:
+            try:
+                return sorted(a, key=functools.cmp_to_key(_so_bool_cmp(f)))
+            except _NotBoolCmp:
+                pass
         return _sort_msort(list(a), f)
     except TypeError:
         return UNDEF

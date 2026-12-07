@@ -349,6 +349,7 @@ class Registry:
 * 自由字段：函数体引用的字段进入依赖图，在进入函数前绑定；函数参数遮蔽同名字段。
 * **编译期校验**：参数名是合法 Python 标识符，且不与生成器保留名冲突；参数重复报 `SchemaError`。
 * 求值：`$map` / `$filter` / `$sort` 对行内数组逐元素调用；`$reduce` 带初值折叠；`$each` 按对象键值对回调；`$sift` 过滤对象键；`$groupby` 按回调键分组。全部行内完成，不需要整批状态。
+* 产物形态：`$map` / `$filter` 能证出数组性时展成推导式；`$reduce` 有守卫式内联（能证出 `arr` 是列表就展开成行级 `for` 折叠，否则落 `_rd`）；2.6.2 起 `$each` / `$sift` / `$groupby` 也能叠到语句级（三者运行期结果是容器，没法发推导式，改发 `for` 循环逐元素追加）。语句级内联只在**语句位置**做：`lambda` 体是表达式位置，嵌套进函数字面量时不再语句化、整条回退 helper——产物正确性优先于少一次调用。
 * 语义基准：JSONata 2.2.2（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义）；**显式偏离集中见 `JSONata 语法.md` §1.4 表**（8 条），另有 §1.4.1 的 5 类模型边界差异（输出单值塌缩、函数级宽松、无函数值模型、DCG 扩展、`$string(undefined)`）与 §1.4.2 的 7 条仍保留的差异。
 
 ### 3.7 非确定函数与注入接口
@@ -658,14 +659,31 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 | `{"expr": "$.zz"}`（无 `optional`） | `r['zz']` | `KeyError` |
 | `{"expr": "$.zz + 1"}`（无 `optional`） | `_ad(r['zz'],1)` | `KeyError`（路径本身裸取，helper 只兜类型不符） |
 | `{"expr": "$.p.q"}`（无 `optional`） | `r['p']['q']` | `KeyError` |
-| `{"value": "$.p.q", "optional": true}` | `None if (_v:=_ix_get(_ix_get(r,'p'),'q')) is _U else _v` | `None` |
-| `{"expr": "$.p.q", "optional": true}` | `None if (_v:=_ix_get(_ix_get(r,'p'),'q')) is _U else _v` | `None` |
+| `{"value": "$.p.q", "optional": true}` | `None if (_v:=_ix_get(_ix_get(r,'p'),'q')) is _U else _v`（`dict` 多列形态例外：改发语句循环，见下） | `None` |
+| `{"expr": "$.p.q", "optional": true}` | `None if (_v:=_ix_get(_ix_get(r,'p'),'q')) is _U else _v`（`expr` 不享受该例外，始终内联链） | `None` |
 
 **`value` 与 `expr` 的产物逐字符相同，无例外**：带 `default` 的字段，`value` 与 `expr` 也完全同形——`{"value": "$.zz", "default": 0}` 与 `{"expr": "$.zz", "default": 0}` 都发 `_df(_ix_get(r,'zz'),0)`（判据是「有无 `default`」，有 `default` 即走守卫 + 落默认值，带不带 `optional` 都一样）。
 
 表按「行内位置」给出落值：`shape:"list"` 的行、`shape:"dict"`/`"rows"` 的字段、`type:"list"` 的嵌套位置行都落 `None`（`None if (_v:=...) is _U else _v` / `_rl` 保位）；`type:"object"` 的嵌套字段由 `_ob` 组装，undefined 的键被丢弃（既不落 `None` 也不报错）。`value` 与 `expr` 在以上每种形态里逐字符同形。
 
 `shape:"list"` 的行用行首绑定临时变量（`_t1=_ix_get(...)`；`x=None if _t1 is _U else _t1`）；`shape:"dict"`/`"rows"` 的行内表达式无法提前绑定，改用海象运算符就地赋值（`None if (_v:=...) is _U else _v`）。两者语义相同，形态差异只为避免行内重复求值。
+
+**2.6.2 的例外：`shape:"dict"` 多字段形态下，`optional` 多段 `value` 列改为语句级 `for` + `try/except`**。上一句说的「行内海象」只覆盖 `rows` 形状与 `dict` 的**单字段裸存**形态；`dict` 且字段数 ≥ 2（非 `aggregate` 整层直出、非单字段裸存）时，「`optional` 为真、无 `default`、路径至少 2 段」的 `value` 列不再发 `[None if (_v:=_ix_get(_ix_get(r,'p'),'q')) is _U else _v for r in _d]` 这条推导式，而是整列提成循环：
+
+```text
+ _t1=[]
+ _t2=_t1.append
+ for r in _d:
+  try:
+   _t2(r['p']['q'])
+  except (IndexError, KeyError):
+   _t2(None)
+  except TypeError:
+   _t3=_ix_get(_ix_get(r,'p'),'q')
+   _t2(None if _t3 is _U else _t3)
+```
+
+三条出口与原推导式逐值等价：`IndexError`/`KeyError` 是短行或缺键（原 `_ix_get` 给 `_U`，落 `None`）；`TypeError` 是基座为标量/`None`/不可下标对象——`_ix_get` 对**标量返回自身**（`_ix_get(5,'a')` 就是 `5`），所以这一支必须回退原 `_ix_get` 链再判 `_U`，**不能**直接落 `None`。边界不变：单段路径、带 `default` 的字段、单字段裸存形态、`rows`/`list` 形状都仍走原来的内联形态。判据与语句模板见 `dcg/codegen.py` 的 `_col_value` / `_col_stmt_column`（后者 docstring 逐条写了三种异常的落值理由）。
 
 「操作数类型可证」的来源：字面量；`optional` 非真且声明了具体 `type` 的字段；上述值的算术 / 比较 / 逻辑 / 条件 / 内建函数结果；字面量容器。
 
@@ -738,6 +756,8 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 > | 2 | 无 `default`、无 `optional`（required，**含 `type: "any"`**） | 裸链 `R['a']['b']` | `KeyError`（真实异常，用户承担） | `TypeError`（对 `null`/标量取下标） |
 > | 3 | 无 `default`、`optional` + 具体 `type` | `r.get('a', _U).get('b', _U)` | undefined → `None` | `AttributeError`，不兜底 |
 > | 4 | 无 `default`、`optional` + `type: "any"`（或未声明 `type`） | `_ix_get(_ix_get(r,'a'),'b')` | undefined → `None` | undefined（全安全） |
+>
+> 第 4 行在 **`shape:"dict"` 且字段数 ≥ 2**（非 `aggregate` 整层直出、非单字段裸存）时换形态：多段 `value` 列改发语句级 `for` + `try/except`（见 §4.4 上文「2.6.2 的例外」，`_ix_get(_ix_get(r,'p'),'q')` 只出现在 `TypeError` 回退支里）。`optional` 多段路径出现在 `expr` 里时仍是内联 `_ix_get` 链。
 >
 > 第 1 行**优先于**第 3/4 行：`default` 决定产物形态，`type` 只在这个字段没有 `default` 时才参与分档。第 3 行是**选择性的边界**：声明具体类型就等于声明「这一层是对象」，类型不符属于数据违反声明（与 README §2.3 同口径）。要完全 undefined 安全请声明 `type: "any"`。
 
@@ -861,7 +881,7 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 | `bind` | `bind(specs, tables) -> dict` | 只校验 + 绑表、不建索引（已建好索引的场景用） |
 | `specs_of` | `specs_of(schema, *, registry=None) -> list` | schema 需要右表建索引的规格列表（按 `$lookup` 出现顺序；槽位号即下标） |
 
-`dcg/__init__.py` 另导出 `__version__`（`"2.6.1"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
+`dcg/__init__.py` 另导出 `__version__`（`"2.6.2"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
 
 > 安全注解：schema 是**构建期可信输入**。反引号段与 `py{}` 块被原样嵌入产物并在运行期执行任意 Python——`ast.parse` 只约束语法，不拦 `open()` / `__import__`；`Registry` 按 qualname 导入，只支持模块级可导入的函数（lambda/闭包在 build 期报 `Unsupported`）。详见 §3.1（Registry 公开面）、§3.8（反引号段与 `py{}`）与 §7。
 

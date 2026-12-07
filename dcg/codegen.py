@@ -592,9 +592,16 @@ class _Gen:
         # `self._defs` 追加语句只会得到一个**没人发射**的累加器名 —— 产物里就是
         # `[_t1 for r in _d]` 配一个不存在的 `_t1`。见 `_reduce_inline`。
         self._defs_live: bool = False
+        # 是否正处在 lambda / 推导式体内（**表达式位置**）：那里不能做语句级内联
+        # （`_ho_stmt_inline`），因为追加的语句块会落到所在行语句之前，引用尚
+        # 未赋值的循环变量（前向引用）。见 `emit_lambda` / `_ho_stmt_inline`。
+        self._in_ho_stmt: bool = False
         # 第三条发射路径（`dict` + 列数 >= `_COLUMN_APPEND_MIN`，**与裸名互引无关**）：
         # `[(列变量, 逐行值表达式)]`，`None` = 不走该路径。见 `_column_append_plan`。
         self._col_plan: list | None = None
+        # `_finish_expr` 走「无行容器快路径」时，把 optional 多段读取的列改成语句级
+        # try/except 循环后，这里收集那些语句行（`module()` 的 `no_row` 分支发射）。
+        self._col_stmts: list = []
         # **声明口径**（DEFECT-021）：路径 -> 它被字段声明成的读法集合（True = 安全读）。
         self._decl: dict = self._collect_decl_styles(self.fields)
 
@@ -2429,13 +2436,19 @@ class _Gen:
         names = params + ["_i%d" % i for i in range(len(params), arity)]
         saved = dict(self._params)
         saved_index = self._index_var
+        saved_in_ho = self._in_ho_stmt
         self._params.update({p: p for p in params})
         self._index_var = names[1]
+        # lambda 体是**表达式位置**：其中不能再做语句级内联（`_ho_stmt_inline`），
+        # 否则块会插到整行语句之前引用尚未赋值的循环变量（见其守卫）。嵌套
+        # 高阶函数（如 `$each` 里套 `$each`）因此自然回退 helper，产物正确。
+        self._in_ho_stmt = True
         try:
             text = self.emit(node[2])
         finally:
             self._params = saved
             self._index_var = saved_index
+            self._in_ho_stmt = saved_in_ho
         return "lambda %s:%s" % (",".join(names), text)
 
     def higher(self, fname: str, args, loc="") -> str:
@@ -2464,6 +2477,9 @@ class _Gen:
         if fname == "$reduce":
             # `$reduce` 的累加形态展成行级 `for` 循环（见 `_reduce_inline`）。
             return self._reduce_inline(args, lam)
+        if fname in ("$each", "$sift", "$groupby"):
+            # 三者都产出容器、不走推导式（见 `_ho_stmt_inline`）：展成行级 `for` 循环。
+            return self._ho_stmt_inline(fname, args, lam)
         if fname not in ("$map", "$filter"):
             return None
         if len(args) != 2 or args[1] is not lam:
@@ -2564,6 +2580,139 @@ class _Gen:
         self._defs.append(f"else:")
         self._defs.append(f" {acc_var}=_rd({t0},{helper},{init})")
         return acc_var
+
+    def _ho_stmt_inline(self, fname, args, lam):
+        """`$each` / `$sift` / `$groupby` 的行级语句展开（见 `_emit_*_stmt`）。
+
+        三者运行期产物都是容器、且 `$each` 会丢弃 undefined 结果，没法像
+        `$map`/`$filter` 那样写成单个推导式；展成行级 `for` 循环既能省掉
+        `lambda` 的逐元素间接调用，又能保持与 `_ea`/`_sf`/`_gb` 逐值等价。
+        """
+        if self._in_ho_stmt:
+            # 正处在 lambda / 推导式体内（表达式位置）：语句级内联会把块追加到
+            # 所在行语句之前，引用的循环变量尚未赋值 -> 前向引用。直接回退 helper
+            # （嵌套内联的收益本就很小）。见 `emit_lambda`。
+            return None
+        if len(args) != 2 or args[1] is not lam:
+            return None
+        params = list(lam[1])
+        if len(params) < 1 or len(params) > 2:
+            return None
+        body = lam[2]
+        if _has_free_data_ref(body):
+            return None
+        if not self._defs_live:
+            # 语句表已被丢掉（无行容器快路径）：追加进去的临时名没人发射，
+            # 产物里只会剩悬空名。退回 helper，与 `_reduce_inline` 同理。
+            return None
+        if self._data_var != "R":
+            # 只发生在 `before`/`after` 钩子或跨行 `py{}` 段（数据行名不是 `R`）：
+            # 那里的 `_defs` 落到错误的作用域，直接回退。
+            return None
+        arr = self.emit(args[0])
+        # 语句级 `for` 变量会**泄漏到整行之后**（不像推导式有独立作用域）：绝不能
+        # 用用户形参名当循环变量，否则会覆盖同名的行字段 / 局部临时名。改用 `_tN`
+        # 家族（被 `_BIND_FAMILY` 挡掉，永不撞名）。
+        val_var = self.tmp()
+        key_var = self.tmp()
+        saved = dict(self._params)
+        saved_types = dict(self._param_types)
+        saved_index = self._index_var
+        self._params[params[0]] = val_var
+        if len(params) > 1:
+            self._params[params[1]] = key_var
+        self._index_var = key_var
+        et = self._elem_type(args[0])
+        if et is not None and self._is_listy(args[0]):
+            # 只有把「已知是 list」的实参展开时，元素本体才对得上这份 `itype`；
+            # dict 实参的元素是键，不能套用。
+            self._param_types[val_var] = et
+        try:
+            # 回调体同样是表达式位置：期间禁止再嵌套语句级内联（防御性置位，
+            # 与 `emit_lambda` 一致）。
+            self._in_ho_stmt = True
+            text = self.emit(body)
+        finally:
+            self._in_ho_stmt = False
+            self._params = saved
+            self._param_types = saved_types
+            self._index_var = saved_index
+        if "\n" in text:
+            return None
+        if fname == "$each":
+            return self._emit_each_stmt(arr, text, val_var, key_var)
+        if fname == "$sift":
+            return self._emit_sift_stmt(arr, text, val_var, key_var)
+        return self._emit_groupby_stmt(arr, text, val_var, key_var)
+
+    def _emit_each_stmt(self, arr, text, val_var, key_var):
+        """`$each`：等价于 `_ea`（dict→items、list/tuple→enumerate、其它→undefined；
+        回调 f(v,k)；结果为 undefined 的跳过）。"""
+        a = self.tmp()
+        c = self.tmp()
+        it = self.tmp()
+        out = self.tmp()
+        r = self.tmp()
+        self._defs.append(f"{a}={arr}")
+        self._defs.append(f"{c}=type({a})")
+        self._defs.append(f"if {c} is dict:")
+        self._defs.append(f" {it}=list({a}.items())")
+        self._defs.append(f"elif {c} is list or {c} is tuple:")
+        self._defs.append(f" {it}=list(enumerate({a}))")
+        self._defs.append(f"else:")
+        self._defs.append(f" {it}=_U")
+        self._defs.append(f"{out}=_U")
+        self._defs.append(f"if {it} is not _U:")
+        self._defs.append(f" {out}=[]")
+        self._defs.append(f" for {key_var},{val_var} in {it}:")
+        self._defs.append(f"  {r}={text}")
+        self._defs.append(f"  if {r} is not _U: {out}.append({r})")
+        return out
+
+    def _emit_sift_stmt(self, arr, text, val_var, key_var):
+        """`$sift`：等价于 `_sf`（`{k: v for k, v in o.items() if _tru(f(v,k))}`，
+        AttributeError→undefined）。键保持原值（`_sf` 不做 `_S` 归一）。"""
+        a = self.tmp()
+        it = self.tmp()
+        out = self.tmp()
+        self._defs.append(f"{a}={arr}")
+        self._defs.append(f"{out}=_U")
+        self._defs.append("try:")
+        self._defs.append(f" {it}=list({a}.items())")
+        self._defs.append(f" {out}={{}}")
+        self._defs.append(f" for {key_var},{val_var} in {it}:")
+        self._defs.append(f"  if _tru({text}):")
+        self._defs.append(f"   {out}[{key_var}]={val_var}")
+        self._defs.append("except AttributeError:")
+        self._defs.append(f" {out}=_U")
+        return out
+
+    def _emit_groupby_stmt(self, arr, text, val_var, key_var):
+        """`$groupby`：等价于 `_gb`（undefined→undefined；非容器提升为单元素；
+        回调 f(v,i)；键 `_S` 归一、不可哈希键退 `str`；undefined 键丢弃）。"""
+        a = self.tmp()
+        t = self.tmp()
+        out = self.tmp()
+        kres = self.tmp()
+        kk = self.tmp()
+        self._defs.append(f"{a}={arr}")
+        self._defs.append(f"{out}=_U")
+        self._defs.append(f"if {a} is not _U:")
+        self._defs.append(f" {t}={a}")
+        self._defs.append(" try:")
+        self._defs.append(f"  len({t})")
+        self._defs.append(" except TypeError:")
+        self._defs.append(f"  {t}=({t},)")
+        self._defs.append(f" {out}={{}}")
+        self._defs.append(f" for {key_var},{val_var} in enumerate({t}):")
+        self._defs.append(f"  {kres}={text}")
+        self._defs.append(f"  if {kres} is _U: continue")
+        self._defs.append(f"  {kk}=_S({kres})")
+        self._defs.append("  try:")
+        self._defs.append(f"   {out}.setdefault({kk},[]).append({val_var})")
+        self._defs.append("  except TypeError:")
+        self._defs.append(f"   {out}.setdefault(str({kk}),[]).append({val_var})")
+        return out
 
     def rfunc(self, qual: str, args) -> str:
         if qual not in self.rfuncs:
@@ -2955,7 +3104,40 @@ class _Gen:
             self._node_names(self._expr_node(spec), out)
         return out
 
-    def _col_value(self, spec, key=None, row_of: str = "_o"):
+    def _col_stmt_column(self, stmts, path) -> str:
+        """`optional` 多段路径的列改成语句级 `for` + `try/except`（无行容器快路径专供）。
+
+        `_ix_get` 链每行都要建两层调用与两个函数体；直读快得多。三种失败分别处理：
+
+          * `IndexError` / `KeyError` —— 短行或缺键，落 `None`（与原 walrus 版一致）；
+          * `TypeError` —— 基座是标量（`_ix_get` 对**标量返回自身**）、`None`
+            或不可下标对象。必须回退到原来的 `_ix_get` 链再判 `_U`，**不能**直接
+            落 `None`：`_ix_get(5,'a')` 是 `5`，原产物那一格就是 `5`。
+
+        返回列变量名；语句行追加到 `stmts`（由 `module()` 的 `no_row` 分支发射）。
+        """
+        bare = "r[%r]" % (path[0],)
+        for k in path[1:]:
+            bare = "%s[%r]" % (bare, k)
+        guard = "_ix_get(r,%r)" % (path[0],)
+        for k in path[1:]:
+            guard = "_ix_get(%s,%r)" % (guard, k)
+        col = self.tmp()
+        app = self.tmp()
+        val = self.tmp()
+        stmts.append(col + "=[]")
+        stmts.append("%s=%s.append" % (app, col))
+        stmts.append("for r in _d:")
+        stmts.append(" try:")
+        stmts.append("  %s(%s)" % (app, bare))
+        stmts.append(" except (IndexError, KeyError):")
+        stmts.append("  %s(None)" % app)
+        stmts.append(" except TypeError:")
+        stmts.append("  %s=%s" % (val, guard))
+        stmts.append("  %s(None if %s is _U else %s)" % (app, val, val))
+        return col
+
+    def _col_value(self, spec, key=None, row_of: str = "_o", stmts=None):
         """把「每行一个值」的表达式改成「整列」表达式：`X` -> `[X for r in <row_of>]`。
 """
         saved, self.safe = self.safe, 0
@@ -2984,6 +3166,12 @@ class _Gen:
                 # 单段 + 无 default：与行模式 `field_value` 的 `get_text` 同口径 ——
                 _single = (len(path) == 1 and isinstance(path[0], str)
                            and self._rows_mapping())
+                # 无行容器快路径下，多段 optional 读取一行要建两层 `_ix_get` 调用；
+                # 改走语句级 `try/except` 直读（见 `_col_stmt_column`）。单段与
+                # 有 `default` 的保持原样：它们本就只有一次调用。
+                if (stmts is not None and opt and "default" not in spec
+                        and len(path) >= 2 and row_of == "_d"):
+                    return self._col_stmt_column(stmts, path)
                 if path:
                     first = repr(path[0])
                     if not opt:
@@ -3737,7 +3925,12 @@ class _Gen:
             L.append(" " + self.finish())
         elif no_row:
             # 无行容器快路径（`dict` 形状、无跨字段共享）：不建 `_o`、不逐行循环。
-            L.append(" " + self.finish())
+            ret = self.finish()
+            # `_finish_expr` 可能把 optional 多段读取的列改成语句级循环
+            # （见 `_col_stmt_column`）：那些语句必须排在 `return` 之前。
+            for s in self._col_stmts:
+                L.append(" " + s)
+            L.append(" " + ret)
         else:
             L.append(" _o=[]")
             # `append = doc.append`：方法绑定提到循环外。
@@ -4014,6 +4207,13 @@ class _Gen:
             if self._columns_from_source() is not None:
                 # 每个字段各是一条从原始行 `_d` 起算的推导式。与 `_aggregate`
                 cells = []      # (键, 整列表达式, 是否可与同文本的列共享)
+                # optional 多段读取可以改走语句级 `try/except`：语句收集在这里，
+                # 由 `module()` 的 `no_row` 分支排在 `return` 之前（`finish()` 先
+                # 求表达式、再取语句，顺序不能反）。
+                stmts = self._col_stmts = []
+                # 单字段 `dict` 是「裸存」形态（`_flat_row`）：整列就是一条推导式，
+                # 产物文本被 DEFECT-017 回归钉死，且没有两层读取的开销可省。
+                stmts_arg = None if self._flat_row() else stmts
                 for n, s in self.fields.items():
                     if s.get("aggregate"):
                         # 能整层直出的 aggregate：子键各自成列，直接从 `_d` 求值
@@ -4024,13 +4224,17 @@ class _Gen:
                             if "const" in ss:
                                 body.append(f"{k!r}:" + self._col_const(ss, "_d"))
                             else:
-                                body.append(f"{k!r}:" + self._col_value(ss, row_of="_d"))
+                                body.append(f"{k!r}:" + self._col_value(
+                                    ss, row_of="_d", stmts=stmts_arg))
                         cells.append((n, "{" + ",".join(body) + "}", False))
                     elif "const" in s:
                         cells.append((n, self._col_const(s, "_d"), False))
                     else:
-                        cells.append((n, self._col_value(s, row_of="_d"),
-                                      self._expr_shareable(s)))
+                        mark = len(stmts)
+                        col = self._col_value(s, row_of="_d", stmts=stmts_arg)
+                        # 语句化后的列不能与同文本的列共享：它已经是循环产物。
+                        cells.append((n, col,
+                                      not stmts[mark:] and self._expr_shareable(s)))
                 return "{" + ",".join(self._share_columns(cells)) + "}"
             if self._flat_row():
                 # 单键：`_o` 里已经是该字段的值列，无需再转置

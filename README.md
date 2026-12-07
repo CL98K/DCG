@@ -72,7 +72,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.1.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.2.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -1425,6 +1425,8 @@ python -m dcg.build schema.json -o out --inline-all    # CLI
 | 计时性能（比值 vs 手写参照） | 不作为门禁（比值随机器负载波动，远大于门禁应有的确定性）；数据由 `evidence/bench_run.py` 复跑产生（100 000 行 × 每项 5 遍 trimmed mean；整组连跑 3 次取比值中位数），[验收报告.md](<验收报告.md>) §5 引用同一份 `evidence/perf_protocol.json`。确定性约束（`compile()` 恰 1 次、同 schema 字节相同、Cython 同源、九条零冗余）由上述门禁与测试承担 |
 
 上表的性能数值只取自 GitHub Actions 的 `benchmark` workflow（`.github/workflows/benchmark.yml`，`ubuntu-latest` / Python 3.13）：CI 跑次产出 `perf_protocol_ci.json`（artifact `dcg-benchmark-<run_id>`），文档与 `evidence/perf_protocol.json` 只采用这类跑次，并写明 `run_id` 与 UTC `generated_at`（当前 `evidence/perf_protocol.json` 为 run `47775799703`，`generated_at` = `2026-12-07T07:56:55+0000`，Linux / CPython 3.13.18）；本机跑 `evidence/bench_run.py` 仅作开发自查（`provenance.source` = `local-provisional` 即表示尚未换成 CI 数值）。口径与本机噪声底见 [evidence/perf_methodology.md](<evidence/perf_methodology.md>) §5。
+
+2.6.2 的三项改动都是**产物形态层面**的，不新增开关、默认行为对既有 schema 逐字节可预期：(1) 高阶内联从 `$map`/`$filter`/`$reduce` 扩到 `$each`/`$sift`/`$groupby`——三者运行期产物都是容器，没法发推导式，改成语句级 `for` 循环逐元素追加（`lambda` 体是表达式位置，其中不再做语句级内联，嵌套时自然回退 helper，产物正确性优先）；(2) `$sort` 比较器快路径：比较器是严格「取右」谓词且数组不超过 `_SO_FAST_N = 2048` 时走 `sorted(key=cmp_to_key(...))`，每次比较顺带做严格性自检，非布尔返回或非严格序整趟回退归并（`dcg/runtime.py` 上记录的 41 轮配对试验：N=200 快 1.21×、N=2000 快 1.08×，N≈10000 归零）；(3) `dict` 形状下命中「`optional` + 多段路径」的列不再展成内联 `_ix_get(_ix_get(...))` 链，改提成语句级 `for` + `try/except`（`IndexError`/`KeyError` 直接落 `None`，`TypeError` 分支回退 `_ix_get` 再判 `_U`，语义不变），本机 A/B 微基准 0.2543 → 0.1542 µs/行（1.649×），且这一版只有 `optwide_hit` 一个 fixture 的产物发生变化。**以上除第 (3) 项外没有本机协议口径读数**：三项的协议倍数要等 2.6.2 的 `benchmark` run 回填 `evidence/perf_protocol.json` 后再写进 [验收报告.md](<验收报告.md>) §5，本节不预写。
 
 仍存在的边界见 §6 的完整清单（那里逐条给出现状与证据），本节不再复述。
 
