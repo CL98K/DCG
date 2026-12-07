@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1949,8 +1950,77 @@ class TestOptPassLocalBinds:
         assert names == ["_ad", "_ct", "_sm"], names
 
 
+def _loops(src):
+    """产物里每个 `for _tN in <目标>:` 循环的 (行号, 循环变量, 被遍历目标, 守卫对象)。
+
+    「守卫对象」= 紧邻上方、缩进更浅的 `if type(<名>) is list:` 里的那个 `<名>`；
+    没有这样一行则为 ``None``（裸循环）。
+    """
+    lines = src.splitlines()
+    found = []
+    for i, line in enumerate(lines):
+        loop = re.match(r"^([ \t]*)for (_t\d+) in (\S+):$", line)
+        if not loop:
+            continue
+        guard = None
+        if i:
+            prev = re.match(r"^([ \t]*)if type\((_t\d+)\) is list:$", lines[i - 1])
+            if prev and len(prev.group(1)) < len(loop.group(1)):
+                guard = prev.group(2)
+        found.append((i + 1, loop.group(2), loop.group(3), guard))
+    return found
+
+
+def _assert_all_loops_guarded(src):
+    """每个循环都必须由「同一对象的」`type(...) is list` 守卫 —— 且必须有 `_rd` 回退。
+
+    守卫对象与被遍历对象必须是同一个临时名：`if type(_a) is list: for _b in _c:`
+    这种产物此前也能通过「出现过 `for _t` 且出现过 `if type(`」式的弱断言。
+    """
+    loops = _loops(src)
+    assert loops, "期望出现守卫式累加循环，产物里一个循环都没有：\n" + src
+    for lineno, var, target, guard in loops:
+        assert guard is not None, (
+            "第 %d 行的循环 `for %s in %s:` 没有 `if type(...) is list:` 守卫：\n%s"
+            % (lineno, var, target, src)
+        )
+        assert guard == target, (
+            "第 %d 行的循环遍历 `%s`，守卫的却是 `%s`：守卫对象必须就是被遍历"
+            "对象，否则该分支对非 list 载荷会走错：\n%s"
+            % (lineno, target, guard, src)
+        )
+    assert "else:" in src, "守卫分支缺少 `else:` 回退：\n" + src
+    assert "_rd(" in src, "守卫的 `else:` 分支应回退到 `_rd`：\n" + src
+    assert src.index("if type(") < src.index("_rd("), (
+        "`_rd(` 必须先由 `if type(...) is list:` 证伪后才可能执行，"
+        "但它出现在守卫之前：\n" + src
+    )
+
+
 class TestReduceInline(TestOptPassLocalBinds):
-    """`$reduce` 累加形态展成行级 `for` 循环（只省调用层，语义逐值不变）。"""
+    """`$reduce` 累加形态展成行级 `for` 循环（只省调用层，语义逐值不变）。
+
+    2.6.1 起，证不出 `args[0]` 是 list、但 `self._defs_live` 为真的形态（根元组
+    下标 `$.6`、optional 字段）改为发射**守卫式**循环：
+
+        _t1=R[6]                 # optional 形态：_t1=_ix_get(R,6) / xs=None if ...
+        _t2=0
+        if type(_t1) is list:    # <- 守卫：运行时判一次类型
+         for _t3 in _t1:
+          _t2=_ad(_t2,_t3)
+        else:
+         _t2=_rd(_t1,_ad,0)      # <- 非 list（含 undefined / 标量）退回 helper
+
+    旧产物是 `_rd(_t1, lambda a,b:_ad(a,b), 0)`，两者**逐值等价**（本机 12 组载荷
+    实测同值：`[]`->0、`[1]`->1、`[1,2,3]`->6、`(1,2,3)`->6 走 else、`[1,UNDEF]`
+    ->UNDEF、`[True,2]`->3、`[1.5,2]`->3.5、`5`/`"abc"`/`None`/`{"a":1}`/`0`->UNDEF）。
+
+    所以本类原来「产物里不许出现 `for _t`」的断言已与实现冲突，改为**更强的**契约：
+    循环可以出现，但必须 (a) 由**同一对象**的 `if type(...) is list:` 守卫，
+    (b) 有 `else: ... _rd(...)` 回退，(c) 没有裸循环，且 (d) 逐值跑出来的结果与
+    直接调 `dcg.runtime._rd` 一致。少任何一条都比原来那条弱断言更能抓到真缺陷：
+    漏守卫、守错对象、丢掉回退，都会被这四条之一抓住。
+    """
 
     def _gen(self, expr, extra=None, optional=False):
         import dcg
@@ -1980,7 +2050,11 @@ class TestReduceInline(TestOptPassLocalBinds):
         assert got[0][1] is UNDEF, got
 
     def test_unprovable_list_still_uses_helper(self):
-        """根元组下标 `$.6` 证不出数组 -> 退回 `_rd` + lambda（语义原样）。"""
+        """根元组下标 `$.6` 证不出数组 -> 守卫式循环 + `_rd` 回退（语义原样）。
+
+        断言从「不许有循环」升级为「循环必须被同一对象的 `type(...) is list` 守卫，
+        且 `else:` 里回退到 `_rd`」（见 `_assert_all_loops_guarded`）。
+        """
         import dcg
         sch = {"name": "t", "output": {"shape": "list"},
                "out": {"type": "object", "fields": {
@@ -1988,12 +2062,63 @@ class TestReduceInline(TestOptPassLocalBinds):
                          "expr": "$reduce($.6, function($a,$b){$a+$b}, 0)"}}}}
         src = dcg.generate(sch)
         assert "_rd(" in src, src
-        assert "for _t" not in src, src
+        _assert_all_loops_guarded(src)
 
     def test_optional_list_still_uses_helper(self):
-        """optional 字段可能 undefined，遍不了 -> 退回 `_rd`。"""
+        """optional 字段可能 undefined -> 守卫式循环 + `_rd` 回退，不能裸循环。"""
         src = self._gen("$reduce(xs, function($a,$b){$a+$b}, 0)", optional=True)
-        assert "_rd(" in src and "for _t" not in src, src
+        assert "_rd(" in src, src
+        _assert_all_loops_guarded(src)
+
+    @pytest.mark.parametrize("label, make", [
+        ("empty", lambda u: []),               # 空数组：循环不进，结果 = init（0）
+        ("one", lambda u: [1]),                # 单元素
+        ("list3", lambda u: [1, 2, 3]),        # list 走 `for` 分支
+        ("tuple", lambda u: (1, 2, 3)),        # tuple 不被 `type(...) is list` 认，走 else
+        ("undef", lambda u: [1, u]),           # undefined 传播
+        ("bool", lambda u: [True, 2]),         # bool 参与加法
+        ("float", lambda u: [1.5, 2]),         # 浮点
+        ("scalar", lambda u: 5),               # 标量：裸循环会 TypeError，必须走 else
+        ("str", lambda u: "abc"),              # 字符串可迭代但语义上是 undefined
+        ("none", lambda u: None),              # null
+        ("dict", lambda u: {"a": 1}),          # 字典可迭代但语义上是 undefined
+        ("zero", lambda u: 0),                 # 数字 0（不是空数组）
+    ])
+    def test_guarded_loop_matches_helper_values(self, label, make):
+        """守卫式循环与 `_rd` 逐值等价：两条守卫分支（`for` / `else`）都要覆盖到。
+
+        参考值直接调 `dcg.runtime._rd(payload, _ad, 0)` —— 即旧产物的语义；两者
+        对同一载荷必须给出同一个值，`undefined` 用 `is UNDEF` 判（它不等于自己以外
+        的任何人，且 `==` 对它无意义）。
+        """
+        from dcg.runtime import UNDEF, _ad, _rd
+        payload = make(UNDEF)
+
+        def run(src):
+            return self._run(src, [[0] * 6 + [payload]])
+
+        def same(got, ref):
+            if got is UNDEF or ref is UNDEF:
+                return got is ref
+            return got == ref
+
+        ref = _rd(payload, _ad, 0)
+
+        # 证不出 list 的形态：输出 `[_t2]`
+        unprovable = dcg.generate({"name": "t", "output": {"shape": "list"},
+                                   "out": {"type": "object", "fields": {
+                                       "v": {"type": "any",
+                                             "expr": "$reduce($.6, function($a,$b)"
+                                                     "{$a+$b}, 0)"}}}})
+        got = run(unprovable)[0][0]
+        assert same(got, ref), "%s（unprovable）：产物 %r，`_rd` 参考值 %r" % (
+            label, got, ref)
+
+        # optional list 形态：输出 `[xs, _t3]`，第 2 列是累加结果
+        optional = self._gen("$reduce(xs, function($a,$b){$a+$b}, 0)", optional=True)
+        got = run(optional)[0][1]
+        assert same(got, ref), "%s（optional）：产物 %r，`_rd` 参考值 %r" % (
+            label, got, ref)
 
     @pytest.mark.parametrize("expr", [
         # 无 init：空数组得 undefined，语义由 `_rd` 承担

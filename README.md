@@ -72,7 +72,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.0.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.1.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -649,6 +649,8 @@ r.fn('$inc', lambda x: x + 1); compile_expr('$inc($.0)', registry=r)
 ### 3.5 批量 / 高阶函数（A/B 类）：编译期展开成推导式或回调
 
 `function($x){...}` 在编译期展开成推导式或回调——没用 `$position()` 时发列表推导式（`[_ml(x,2) for x in r['xs']]`），用了 `$position()` 才发 `_mp(..., lambda x,i: ...)`；`$reduce`/`$sort` 等发具名回调参数。运行期没有解释器，开销是每元素一次 Python 级调用（性能口径见验收报告）。函数体内还可以写 `py{}` 多语句块（块内只读原始行、不能引用回调参数），示例见 `JSONata 语法.md` §12。
+
+> `$reduce(arr, function($a,$b){ $a + $b }, init)`（init 是字面量、`+`/`-`/`*` 三者之一）在 2.6.1 起走「守卫式内联」：能证明 `arr` 是 list 时直接发手写累加循环，证不出时发 `if type(...) is list:` 分支、非 list 交回通用 `_rd`。两条路径逐值等价（含 tuple / 非容器标量 / 空列表），前者的产物是纯 Python 循环、不经过回调派发。同样从 2.6.1 起，`dict` 形状的宽表（非直出列数 ≥ 5、无 `trace`、无跨行归并 `aggregate`）**不再要求**字段间有裸名互引才走单趟列直写；阈值与判据理由见架构文档 §7.5。
 
 ```python
 schema = {

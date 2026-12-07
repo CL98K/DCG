@@ -587,7 +587,12 @@ class _Gen:
         self._nested_scopes: list = []  # 嵌套 fields 的作用域栈（由内到外查找，内层遮蔽外层）
         self._nested_specs: list = []   # 与 _nested_scopes 平行的 spec 栈（判裸名绑定的可证性用）
         self._defs: list = []           # 当前 row-loop 的语句行（嵌套字段绑定也追加到这里）
-        # 第三条发射路径（`dict` + 裸名互引 + 列数 >= `_COLUMN_APPEND_MIN`）：
+        # `_defs` 是否**已接上产物**（`body` 里 `self._defs = defs` 之后为真）。
+        # `body` 走无行容器快路径时会把整张语句表丢掉（`return [], None`），此后再往
+        # `self._defs` 追加语句只会得到一个**没人发射**的累加器名 —— 产物里就是
+        # `[_t1 for r in _d]` 配一个不存在的 `_t1`。见 `_reduce_inline`。
+        self._defs_live: bool = False
+        # 第三条发射路径（`dict` + 列数 >= `_COLUMN_APPEND_MIN`，**与裸名互引无关**）：
         # `[(列变量, 逐行值表达式)]`，`None` = 不走该路径。见 `_column_append_plan`。
         self._col_plan: list | None = None
         # **声明口径**（DEFECT-021）：路径 -> 它被字段声明成的读法集合（True = 安全读）。
@@ -2528,16 +2533,36 @@ class _Gen:
         if _has_free_data_ref(body) or _mentions_position_call(body):
             return None
         arr = self.emit(args[0])
-        # `_as_list` 是**可证**提升（不是「也许」）：`_rd` 对非容器入参返回
-        if not self._is_listy(args[0]):
+        if not self._defs_live:
+            # 语句表已经被丢掉（`body` 走了无行容器快路径，`self._defs` 不再是产物里
+            # 那张表）：追加进去的累加器名**没人发射**，产物里只会剩一个悬空的
+            # `_tN`（旧行为：`{'v':[_t1 for r in _d]}` -> NameError）。退回 `_rd`。
             return None
         init = self.lit(args[2][1])
         helper = _OPS[op]
+        if self._is_listy(args[0]):
+            # `_as_list` 是**可证**提升（不是「也许」）：`_rd` 对非容器入参返回
+            acc_var = self.tmp()
+            item_var = self.tmp()
+            self._defs.append(f"{acc_var}={init}")
+            self._defs.append(f"for {item_var} in {arr}:")
+            self._defs.append(f" {acc_var}={helper}({acc_var},{item_var})")
+            return acc_var
+        # 证不出数组：`_rd(a, f, init)` 的语义是「非容器 -> undefined；空 -> init；
+        # 否则逐元素折」，一次 `_rd` 调用就覆盖了前两种情况，不必先探一次类型。
+        # 而 `type(a) is list` 时连 `_rd` 的每元素间接调用也省掉 —— 守卫式对
+        # `$.5.a` 这类**运行期才知道**是不是数组的路径是纯收益（见 `_COLUMN_APPEND_MIN`
+        # 上方的实测：常量子键链 1.2783 -> 0.5058 µs/行）。
+        t0 = self.tmp()
         acc_var = self.tmp()
         item_var = self.tmp()
+        self._defs.append(f"{t0}={arr}")
         self._defs.append(f"{acc_var}={init}")
-        self._defs.append(f"for {item_var} in {arr}:")
-        self._defs.append(f" {acc_var}={helper}({acc_var},{item_var})")
+        self._defs.append(f"if type({t0}) is list:")
+        self._defs.append(f" for {item_var} in {t0}:")
+        self._defs.append(f"  {acc_var}={helper}({acc_var},{item_var})")
+        self._defs.append(f"else:")
+        self._defs.append(f" {acc_var}=_rd({t0},{helper},{init})")
         return acc_var
 
     def rfunc(self, qual: str, args) -> str:
@@ -3297,6 +3322,7 @@ class _Gen:
         defs: list = []
         values: dict = {}
         self._defs = defs          # 嵌套 fields 的字段绑定也追加到同一 row-loop
+        self._defs_live = True     # 语句表从这一刻起真的会被发射（见 `__init__`）
 
         def value(name, spec):
             mode = self.raw_mode(spec)
@@ -3374,30 +3400,51 @@ class _Gen:
         row = "[" + ",".join(parts) + "]"
         return defs, row
 
-    def _column_append_plan(self, values):
-        """`dict` 形状的**列直写**发射计划：`[(列变量, 逐行值表达式), ...]`，或 `None`。
+    def _col_append_eligible(self) -> bool:
+        """是否该走「行循环里单趟往各列 append」这条发射路径（列直写）。
 
-        只有在 `_columns_from_source()` 因为**裸名互引**（`self._refs`）而放弃无行容器
-        快路径时才启用：那时旧代码只能造行容器 `_o`，再对每一列补一趟
-        `[r[i]for r in _o]` 转置（第二趟全量扫）。这里改为行循环内**单趟**往各列
-        `append`，列表达式直接取 `body()` 已算好的 `values[...]`（被引用字段已是局部
-        名，内联表达式只依赖这些局部名），因此**不会重复求值**。
+        判据只有四条 —— **和「有没有裸名互引」无关**：
 
-        列数少于 :data:`_COLUMN_APPEND_MIN` 时返回 `None`（交叉点实测见该常量）。
+        * `dict` 形状（只有它是列式容器，`_finish_expr` 才能按列拼返回值）；
+        * 没开 TRACE（记的是 `(R, 上一行)`，没有行容器就没有可记的行）；
+        * 没有**不能整层直出**的 aggregate（那种要跨行归并，本路径没有行容器）；
+        * 非直出列数 `>= :data:`_COLUMN_APPEND_MIN``（低列数时行容器 + 逐列转置
+          与单趟 append 的差别在噪声内，交叉点见该常量）。
+
+        早先这里还要求 `self._refs`（裸名互引）非空，理由是「`_columns_from_source`
+        的无行容器快路径已经足够快」。**这个理由是错的**：那条快路径每列各发一条
+        `[<expr> for r in _d]`，是**每列一趟全量扫**（`OPTWIDE` 那种 9 列 dict 就是
+        9 趟），而单趟 `for R in _d:` + `.append` 的列数无关开销明显更低。互引只是
+        `_columns_from_source` 放弃快路的原因之一，不是「该不该列直写」的判据 ——
+        两件事被同一条 `if` 混在一起了，`_columns_from_source` 里那句
+        `if self._col_append_eligible(): return None` 才是把二者对齐的地方。
         """
-        if self.shape != "dict" or not self._refs:
-            return None
+        if self.shape != "dict":
+            return False
         if self.trace:
-            # TRACE 记的是 `(R, 上一行)`，没有行容器就没有可记的行
-            return None
+            return False
         for spec in self.fields.values():
             if spec.get("aggregate") and not self._direct_aggregate(spec):
                 # 不能整层直出的 aggregate 要**跨行**归并（`_aggregate_plan` 从 `_o`
                 # 起算），本路径没有行容器 -> 退回行容器分支，别把顶层对象降级成逐行对象
-                return None
+                return False
         cols = [n for n in self.fields if not self._direct_aggregate(self.fields[n])]
-        if len(cols) < _COLUMN_APPEND_MIN:
+        return len(cols) >= _COLUMN_APPEND_MIN
+
+    def _column_append_plan(self, values):
+        """`dict` 形状的**列直写**发射计划：`[(列变量, 逐行值表达式), ...]`，或 `None`。
+
+        启用条件见 :meth:`_col_append_eligible`。走上这条路径时，旧代码只能造行容器
+        `_o`，再对每一列补一趟 `[r[i]for r in _o]` 转置（第二趟全量扫），或者（无裸名
+        互引时）每列各发一条 `[<expr> for r in _d]` 的独立推导式。这里改为行循环内
+        **单趟**往各列 `append`，列表达式直接取 `body()` 已算好的 `values[...]`（被
+        引用字段已是局部名，内联表达式只依赖这些局部名），因此**不会重复求值**。
+
+        列数少于 :data:`_COLUMN_APPEND_MIN` 时返回 `None`（交叉点实测见该常量）。
+        """
+        if not self._col_append_eligible():
             return None
+        cols = [n for n in self.fields if not self._direct_aggregate(self.fields[n])]
         return [("_c%d" % i, values[n]) for i, n in enumerate(cols)]
 
     def _direct_aggregate(self, spec) -> bool:
@@ -3417,6 +3464,12 @@ class _Gen:
         """`dict` 形状没有行容器时，逐字段从**原始行**出列的表达式表。
 """
         if self.shape not in ("dict", "rows") or self._refs:
+            return None
+        if self._col_append_eligible():
+            # 列直写（单趟 `for R in _d:` + 各列 `.append`）比这条快路径更划算：
+            # 后者每列各发一条 `[<expr> for r in _d]`，是**每列一趟全量扫**。
+            # 本方法返回非 `None` 会让 `body()` 在行循环之前就 `return [], None`，
+            # 列直写因此永远排不上号 —— 这两条路径互斥，谁赢由这里决定。
             return None
         for spec in self.fields.values():
             if spec.get("aggregate"):

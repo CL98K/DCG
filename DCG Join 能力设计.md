@@ -357,7 +357,7 @@ def run(_d, tables=None):
 | run | `47089325232`（`workflow_dispatch` + `full=true`，head `43a3a9e`） |
 | job / artifact | `join-bench` / `join-bench`（`join-bench.json`） |
 | runner | `ubuntu-latest`（`Linux-7.0.0-1020-azure-x86_64-with-glibc2.43`） |
-| Python / DCG | 3.12.16 / 2.6.0 |
+| Python / DCG | 3.12.16 / 2.4.0 |
 | 规模 | 左表 50 000 行；右表 1 000 / 10 000 / 1 000 000；`repeat=3`（`--full` 档与 CI 档同一采样数） |
 | 采样口径 | `meta.gc_disabled = true`；右表 > 20 万行时 warmup 2 次；`meta.fanout = 50` |
 | 内存预检 | `meta.avail_mem_mb = 6412.8`（取 `min(物理可用, cgroup 限额)`），`meta.mem_limit_rows = 200000`、`meta.bytes_per_row = 420` |
@@ -365,6 +365,8 @@ def run(_d, tables=None):
 | 脚本耗时 | 18.235 s |
 
 同一提交的 push run 因 `concurrency: cancel-in-progress` 被上面那次 `workflow_dispatch` 取消，故本表只用 dispatch 那次的 artifact。
+
+上表「Python / DCG」一格记的是**该次 run 的真实环境**：head `43a3a9e` 的 `dcg/__init__.py` 里 `__version__ = "2.4.0"`，`evidence/join_bench.py` 的 `dcg_version` 字段就是从这里取的（不是手填）。v2.5.0 / v2.6.0 / v2.6.1 的版本抬升提交曾把这一格连带改成当时的版本号，属于记录失真；本次已改回 2.4.0。要在这张表里出现 2.6.1 的数字，必须用 2.6.1 的树重跑一次 `join-bench`（`workflow_dispatch` + `full=true`），不能只改这一格。
 
 两点读表须知：
 

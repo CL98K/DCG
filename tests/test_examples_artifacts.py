@@ -90,9 +90,12 @@ def test_shapes_differ_only_in_return_statement():
     """三种形状的「加工」必须一致，差异只许出现在返回形态上。
 
     `list` / `index` 走行容器：剥掉 `return` 行后必须逐行相同。
-    `dict` 在列数达到 `dcg.codegen._COLUMN_APPEND_MIN` 且字段间存在裸名互引时会走
-    「列直写」档（每列一个 list、每行一次 `append`，省掉每行的临时 list 与整批转置），
-    此时源码差异合法地扩大到「列初始化 + append 包装 + return」三处，
+    `dict` 在**非直出列数**达到 `dcg.codegen._COLUMN_APPEND_MIN`、且没有开启 TRACE、
+    没有不能整层直出的 aggregate 时会走「列直写」档（每列一个 list、每行一次
+    `append`，省掉每行的临时 list 与整批转置）。2.6.1 起判据不再要求「字段间存在
+    裸名互引」——`_refs` 只决定 `_columns_from_source` 是否放弃无行容器快路径，
+    与「该不该列直写」无关。走这条档时源码差异合法地扩大到
+    「列初始化 + append 包装 + return」三处，
     因此判据落到语义：dict 的每一列必须与 list 形状的对应列逐值相同。
     """
     lst = _read(os.path.join(_EX, "flight_generated_list.py")).splitlines()
