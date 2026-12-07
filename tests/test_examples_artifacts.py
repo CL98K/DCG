@@ -87,14 +87,30 @@ def test_pyx_differs_from_py_only_by_cdef_block():
 
 # -- 2. 形状语义 ------------------------------------------------------------
 def test_shapes_differ_only_in_return_statement():
-    """三种形状的行循环必须完全相同，只有 `return` 一行不同（这是「换形状不改加工」的证据）。"""
-    bodies = {}
-    for shape in _SHAPES:
-        src = _read(os.path.join(_EX, "flight_generated_%s.py" % shape))
-        lines = src.splitlines()
-        bodies[shape] = [ln for ln in lines if not ln.lstrip().startswith("return")]
-    assert bodies["list"] == bodies["dict"] == bodies["index"], (
-        "三种形状的加工逻辑应当完全一致，只有 return 形态不同")
+    """三种形状的「加工」必须一致，差异只许出现在返回形态上。
+
+    `list` / `index` 走行容器：剥掉 `return` 行后必须逐行相同。
+    `dict` 在列数达到 `dcg.codegen._COLUMN_APPEND_MIN` 且字段间存在裸名互引时会走
+    「列直写」档（每列一个 list、每行一次 `append`，省掉每行的临时 list 与整批转置），
+    此时源码差异合法地扩大到「列初始化 + append 包装 + return」三处，
+    因此判据落到语义：dict 的每一列必须与 list 形状的对应列逐值相同。
+    """
+    lst = _read(os.path.join(_EX, "flight_generated_list.py")).splitlines()
+    idx = _read(os.path.join(_EX, "flight_generated_index.py")).splitlines()
+    body = [ln for ln in lst if not ln.lstrip().startswith("return")]
+    assert [ln for ln in idx if not ln.lstrip().startswith("return")] == body, (
+        "list 与 index 的加工逻辑应当完全一致，只有 return 形态不同")
+
+    mod_lst = _load_module(os.path.join(_EX, "flight_generated_list.py"))
+    mod_dict = _load_module(os.path.join(_EX, "flight_generated_dict.py"))
+    rows = _rows()
+    out_lst = mod_lst.run(rows)
+    out_dict = mod_dict.run(rows)
+    with io.open(_SCHEMA_PATH, encoding="utf-8", newline="") as f:
+        keys = list(json.load(f)["out"]["fields"])
+    assert list(out_dict) == keys, "dict 形状应按 schema 字段顺序返回全部列"
+    assert out_dict == {k: [r[i] for r in out_lst] for i, k in enumerate(keys)}, (
+        "dict 形状的列必须与 list 形状的对应列逐值相同（换形状不改加工）")
 
 
 # -- 3. 可执行 --------------------------------------------------------------

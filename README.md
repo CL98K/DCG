@@ -72,7 +72,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.5.0.g1', 'runtime_helper_hash': '857f08c84ff87126', 'lines': 8, 'chars': 130, 'cython': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.0.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。

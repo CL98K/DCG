@@ -357,7 +357,7 @@ def run(_d, tables=None):
 | run | `47089325232`（`workflow_dispatch` + `full=true`，head `43a3a9e`） |
 | job / artifact | `join-bench` / `join-bench`（`join-bench.json`） |
 | runner | `ubuntu-latest`（`Linux-7.0.0-1020-azure-x86_64-with-glibc2.43`） |
-| Python / DCG | 3.12.16 / 2.5.0 |
+| Python / DCG | 3.12.16 / 2.6.0 |
 | 规模 | 左表 50 000 行；右表 1 000 / 10 000 / 1 000 000；`repeat=3`（`--full` 档与 CI 档同一采样数） |
 | 采样口径 | `meta.gc_disabled = true`；右表 > 20 万行时 warmup 2 次；`meta.fanout = 50` |
 | 内存预检 | `meta.avail_mem_mb = 6412.8`（取 `min(物理可用, cgroup 限额)`），`meta.mem_limit_rows = 200000`、`meta.bytes_per_row = 420` |

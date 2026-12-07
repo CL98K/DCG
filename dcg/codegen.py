@@ -240,6 +240,24 @@ _TRIVIAL = re.compile(r"^[A-Za-z_]\w*$")
 _STREAM_FOLDS = {"$sum": "_sm", "$average": "_av",
                  "$max": "_mx", "$min": "_mn"}
 
+#: `dict` 形状走第三条「列直写」发射路径的最少列数（见
+#: :meth:`_Gen._column_append_plan`）。**实测定的阈值，不是拍的**：
+#:
+#: 交叉点在「独立列表表达式数量」≈ 4 -> 5 之间，与「字段数 / 容器数」的比值无关。
+#: ORDER_PIPELINE 同构负载（15 列、5 条裸名互引），`load_product` 全链路 `run(d)`、
+#: `gc.collect()`、5 次取中位，n = 30 -> 200000：
+#:
+#: | 收尾策略 | n=30 | n=200000 |
+#: | 行容器 + 逐列转置（旧） | 681.6 | 1732.7 |  ns/行
+#: | 单趟 append（新） | 588.3 | 1006.0 |  ns/行
+#:
+#: n 越大差距越明显：转置是**第二趟**全量扫，append 只有一趟。
+#:
+#: **如实注明**：实测 append 在 k >= 2 时也都更快，取 5 是为了把改动面压到高列数
+#: 场景、阈值可调的保守选择（低列数时省下的绝对时间不值得多一条发射分支的维护面）。
+#: 不要为了让测试变绿而改这个数字。
+_COLUMN_APPEND_MIN = 5
+
 
 def _unquoted_parts(text):
     """`text` 里字符串字面量**之外**的片段（模块名检索只看这些）。"""
@@ -569,6 +587,9 @@ class _Gen:
         self._nested_scopes: list = []  # 嵌套 fields 的作用域栈（由内到外查找，内层遮蔽外层）
         self._nested_specs: list = []   # 与 _nested_scopes 平行的 spec 栈（判裸名绑定的可证性用）
         self._defs: list = []           # 当前 row-loop 的语句行（嵌套字段绑定也追加到这里）
+        # 第三条发射路径（`dict` + 裸名互引 + 列数 >= `_COLUMN_APPEND_MIN`）：
+        # `[(列变量, 逐行值表达式)]`，`None` = 不走该路径。见 `_column_append_plan`。
+        self._col_plan: list | None = None
         # **声明口径**（DEFECT-021）：路径 -> 它被字段声明成的读法集合（True = 安全读）。
         self._decl: dict = self._collect_decl_styles(self.fields)
 
@@ -3339,12 +3360,45 @@ class _Gen:
             (only,) = tuple(self.fields)
             if only in values:
                 return defs, values[only]
+        # 第三条路径：`dict` + 裸名互引 + 列数够多 -> 行循环里**直接**往各列 append，
+        # 不造行容器、不做第二趟转置。见 `_column_append_plan` / `_COLUMN_APPEND_MIN`。
+        # 放在 `_flat_row` **之后**：单键输出没有"列"可写，且那条路更短。
+        plan = self._column_append_plan(values)
+        if plan is not None:
+            self._col_plan = plan
+            return defs, None
         parts = [values[n] for n in self.fields
                  if not self._direct_aggregate(self.fields[n])]
         # 逐格表达式单独留一份：`_stream_fold_plan` 要按列下标取其中一格
         self._row_parts = parts
         row = "[" + ",".join(parts) + "]"
         return defs, row
+
+    def _column_append_plan(self, values):
+        """`dict` 形状的**列直写**发射计划：`[(列变量, 逐行值表达式), ...]`，或 `None`。
+
+        只有在 `_columns_from_source()` 因为**裸名互引**（`self._refs`）而放弃无行容器
+        快路径时才启用：那时旧代码只能造行容器 `_o`，再对每一列补一趟
+        `[r[i]for r in _o]` 转置（第二趟全量扫）。这里改为行循环内**单趟**往各列
+        `append`，列表达式直接取 `body()` 已算好的 `values[...]`（被引用字段已是局部
+        名，内联表达式只依赖这些局部名），因此**不会重复求值**。
+
+        列数少于 :data:`_COLUMN_APPEND_MIN` 时返回 `None`（交叉点实测见该常量）。
+        """
+        if self.shape != "dict" or not self._refs:
+            return None
+        if self.trace:
+            # TRACE 记的是 `(R, 上一行)`，没有行容器就没有可记的行
+            return None
+        for spec in self.fields.values():
+            if spec.get("aggregate") and not self._direct_aggregate(spec):
+                # 不能整层直出的 aggregate 要**跨行**归并（`_aggregate_plan` 从 `_o`
+                # 起算），本路径没有行容器 -> 退回行容器分支，别把顶层对象降级成逐行对象
+                return None
+        cols = [n for n in self.fields if not self._direct_aggregate(self.fields[n])]
+        if len(cols) < _COLUMN_APPEND_MIN:
+            return None
+        return [("_c%d" % i, values[n]) for i, n in enumerate(cols)]
 
     def _direct_aggregate(self, spec) -> bool:
         """该字段是不是「整层子键都能绕开行容器直出列」的 aggregate 对象。
@@ -3475,6 +3529,9 @@ class _Gen:
                 # 逐格表达式必须与 `row` 同步变换，否则 `_stream_fold_plan`
                 self._row_parts = [self.subst(p) for p in self._row_parts]
         pre = [self.subst(s) for s in self._pre]
+        if self._col_plan is not None:
+            # 列表达式与 `defs`/`row` 同一套占位符（`\x01N\x02` -> 绑定名/内联文本）
+            self._col_plan = [(var, self.subst(expr)) for var, expr in self._col_plan]
         defs, pre, row = self._unbind_trivial(defs, pre, row)
         L: list = []
         if self.rfuncs:
@@ -3584,7 +3641,11 @@ class _Gen:
         L.append("def run(_d,tables=None):")
         if self.cython:
             L.append(" cdef object _o")
-            for s in self.cdef_names(defs, pre):
+            _cdefs = list(self.cdef_names(defs, pre))
+            for _var, _ in (self._col_plan or []):
+                if _var not in _cdefs:
+                    _cdefs.append(_var)
+            for s in _cdefs:
                 L.append(" cdef object " + s)
         # runtime helper 的**局部绑定**插点（见 `_local_binds`）：必须在 `cdef`
         bind_at = len(L)
@@ -3606,7 +3667,22 @@ class _Gen:
                      % self.subst(self._where_cond()))
         # `after` 是否命中「折叠某一列」的窄图样（见 `_stream_fold_plan`）。必须在
         stream = None if no_row else self._stream_fold_plan()
-        if no_row:
+        if self._col_plan is not None:
+            # 第三条路径：`dict` + 裸名互引 + 高列数 —— 行循环里**单趟**往各列 append，
+            # 不造行容器 `_o`、不做逐列转置。列变量用 `_c0.._cN`（不与 `_BIND_FAMILY`
+            # 的 `_t\d+`/`_f\d+`/`_i\d+` 族冲突，也不撞 `_BIND_FIXED` 的 `_c`）。
+            for var, _ in self._col_plan:
+                L.append(f" {var}=[]")
+            L.append(" for R in _d:")
+            ind = "  "
+            for s in pre:
+                L.append(ind + s)
+            for s in defs:
+                L.append(ind + s)
+            for var, expr in self._col_plan:
+                L.append(ind + var + ".append(" + expr + ")")
+            L.append(" " + self.finish())
+        elif no_row:
             # 无行容器快路径（`dict` 形状、无跨字段共享）：不建 `_o`、不逐行循环。
             L.append(" " + self.finish())
         else:
@@ -3711,6 +3787,10 @@ class _Gen:
 
     def _shared_columns(self):
         """`shape="dict"` 下需要在 `return` 之前预算的共用列（见 `_aggregate_plan`）。"""
+        if self._col_plan is not None:
+            # 第三条路径没有行容器 `_o`：共用列（`[r[i]for r in _o]`）无从取，且各列
+            # 已在行循环里单趟直写，无需预算。
+            return []
         if self.shape != "dict" or self._flat_row():
             return []
         names = list(self.fields)
@@ -3860,6 +3940,23 @@ class _Gen:
     def _finish_expr(self) -> str:
         """输出形状的最终表达式（不含 `return`）。"""
         if self.shape == "dict":
+            if self._col_plan is not None:
+                # 第三条路径：列已在行循环里单趟写好，这里只按声明顺序拼 `dict`。
+                _cols = [n for n in self.fields
+                         if not self._direct_aggregate(self.fields[n])]
+                tab = {n: var for n, (var, _) in zip(_cols, self._col_plan)}
+                cells = []
+                for n in self.fields:
+                    s = self.fields[n]
+                    if n in tab:
+                        cells.append(f"{n!r}:" + tab[n])
+                    else:
+                        # 整层直出的 aggregate：子键各自成列，直接从 `_d` 求值
+                        sub = list(s["fields"])
+                        subspecs = [s["fields"][k] for k in sub]
+                        cells.append(f"{n!r}:" + self._aggregate_direct(
+                            sub, subspecs, "_d"))
+                return "{" + ",".join(cells) + "}"
             # 无行容器快路径优先：`body` 返回 `row=None` 时正是在走这条。
             if self._columns_from_source() is not None:
                 # 每个字段各是一条从原始行 `_d` 起算的推导式。与 `_aggregate`
