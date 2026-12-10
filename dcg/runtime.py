@@ -15,6 +15,7 @@ from decimal import (
     Decimal as _DEC,
     InvalidOperation as _INVALID_OP,
     ROUND_HALF_EVEN as _ROUND_HALF_EVEN,
+    localcontext as _localctx,
 )
 
 # 模块级局部别名：helper 里反复用到的 `math.sqrt` / `math.pow` 经别名访问省一层
@@ -165,8 +166,8 @@ def _tru(v):
 _ADD_MSG = "$add: 操作数必须是数值"
 _SUB_MSG = "$subtract: 操作数必须是数值"
 _MUL_MSG = "$multiply: 操作数必须是数值"
-_DIV_MSG = "$divide: 除数是 0"
-_MOD_MSG = "$modulo: 除数是 0"
+_DIV_MSG = "$divide: 操作数必须是数值"
+_MOD_MSG = "$modulo: 操作数必须是数值"
 _POW_MSG = "$power: 操作数必须是数值"
 
 
@@ -259,21 +260,17 @@ def _cc(a, b):
 
 
 def _and(a, b):
-    if _tru(a) and _tru(b):
-        return True
-    if a is UNDEF or b is UNDEF:
-        return UNDEF
-    return False
+    """`and`：恒返回布尔，undefined 操作数按假计（`miss and true` 得 `False`）。
+
+    与 `tests/fixtures/conformance.json` 的 edge 用例同口径（旧实现两边皆不真时
+    返回 undefined，与仓库自己的契约矛盾）。
+    """
+    return bool(_tru(a) and _tru(b))
 
 
 def _or(a, b):
-    if _tru(a):
-        return True
-    if _tru(b):
-        return True
-    if a is UNDEF or b is UNDEF:
-        return UNDEF
-    return False
+    """`or`：恒返回布尔，undefined 操作数按假计（`false or miss` 得 `False`）。"""
+    return bool(_tru(a) or _tru(b))
 
 
 def _nt(a):
@@ -500,7 +497,10 @@ def _sp(s, sep, limit=UNDEF):
     return parts if n < 0 else parts[:n]
 
 
-def _jn(a, sep):
+def _jn(a, sep=UNDEF):
+    # `sep` 可省：JSONata 的签名是 `$join(array[, separator])`，省略时用空串
+    # （官方 `$join(['a','b'])` = 'ab'）。原先 sep 是必填位置参数，单参调用
+    # 会漏出 Python 的 `TypeError: _jn() missing 1 required positional argument`。
     if a is UNDEF or a is None:
         return UNDEF
     if sep is UNDEF or sep is None:
@@ -630,12 +630,17 @@ def _fl(v):
         return _M.floor(v)
     except TypeError:
         return UNDEF
+    except (ValueError, OverflowError):
+        # NaN -> ValueError，±inf -> OverflowError：非有限数落 undefined。
+        return UNDEF
 
 
 def _ce(v):
     try:
         return _M.ceil(v)
     except TypeError:
+        return UNDEF
+    except (ValueError, OverflowError):
         return UNDEF
 
 
@@ -717,7 +722,21 @@ def _ro(v, p=0):
             q = _DEC(1).scaleb(-p)  # 1e-p：p=0 -> 1, p=2 -> 0.01
             if -64 <= p <= 64 and len(_RO_Q) < 256:
                 _RO_Q[p] = q
-        r = _DEC(str(v)).quantize(q, rounding=_ROUND_HALF_EVEN)
+        # 慢路径：p == 0 时 2.2.2 只做整数化，整数位超过 Decimal 默认上下文精度 28
+        # （`$round(1e28)` 需要 29 位）也应给精确整数——参考实现在这里不抛
+        # InvalidOperation，因为它不做 scaleb。p != 0 时保持 28 位边界（落 undefined，
+        # 与参考实现的 InvalidOperation 同口径：helper 不向外抛）。
+        d = _DEC(str(v))
+        need = 28
+        if p == 0:
+            tt = d.as_tuple()
+            need = len(tt.digits) + max(tt.exponent, 0) + 10
+        if need > 28:
+            with _localctx() as ctx:
+                ctx.prec = need
+                r = d.quantize(q, rounding=_ROUND_HALF_EVEN)
+        else:
+            r = d.quantize(q, rounding=_ROUND_HALF_EVEN)
         f = float(r)
         return f if p > 0 else int(f)
     except (TypeError, ValueError, ArithmeticError):
@@ -1223,11 +1242,13 @@ def _fnm_round(arg, precision):
 
 
 def _fnm_fixed(value, dp, props, fam):
-    """官方 `makeString`：`Math.abs(value).toFixed(dp)` + 数字族映射。"""
+    """官方 `makeString`：`Math.abs(value).toFixed(dp)` + 数字族映射。
+
+    不模拟 JS `toFixed` 在 |v| ≥ 1e21 时退化成指数形态的行为：2.2.2 的
+    `makeString` 语义是定点串（`$formatNumber(1e21,'#,##0')` 得完整千分位），
+    参考实现同样给完整数字串；`%.*f` 对大数直接输出定点形式。
+    """
     a = abs(float(value))
-    if a >= 1e21:
-        # JS 的 toFixed 在 1e21 以上退化成指数形态（2.2.2 实测 `1e+21`）。
-        return repr(a).replace("e+0", "e+").replace("e-0", "e-")
     try:
         txt = "%.*f" % (int(dp), a)
     except (ValueError, TypeError):
@@ -1349,6 +1370,16 @@ def _fnm(v, picture, options=UNDEF):
     if hit is False:
         return UNDEF
     props, fam, cached_vars, rust_ok = hit
+    val = float(v)
+    if val != val or val == _INF or val == _NINF:
+        # 非有限数：2.2.2 直接产出 NaN / infinity 串（负数加 minus-sign 前缀），
+        # 不进 picture 处理——下面的指数缩放 `while abs(mantissa) < min_m`
+        # 对 inf 永不收敛（死循环，比抛异常更糟）。默认串取 RFC 的 "Infinity"。
+        # 必须放在加速后端之前：后端同样假设有限数。
+        if val != val:
+            return props["NaN"]
+        return props["minus-sign"] + props["infinity"] if val < 0 \
+            else props["infinity"]
     if _ACC is not None and _HAS_FNM and rust_ok:
         # 双活：实测 3.77×/3.68×。必须等 picture 解析完、确认落在
         r = _ACC.fnm(v, picture, options)
@@ -1364,7 +1395,6 @@ def _fnm(v, picture, options=UNDEF):
         copy["fpos"] = list(copy["fpos"])
         copy["prefix"] = props["minus-sign"] + copy["prefix"]
         variables.append(copy)
-    val = float(v)
     pic = variables[0] if val >= 0 else variables[1]
     if props["percent"] in pic["picture"]:
         adjusted = val * 100.0
@@ -1577,16 +1607,19 @@ def _ap(a, b):
 
 
 def _as_list(v):
-    """把「不保证是数组」的实参提升成数组（JSONata 1.8 的数组型形参语义）。
+    """把「不保证是数组」的实参提升成数组（JSONata 数组型形参语义）。
+
+    只有 `list` 原样通过：`str` / `dict` / 标量都是**单元素**，不是可迭代序列
+    （`$append('ab','cd')` 得 `['ab','cd']`，`$map('ab', f)` 对 `['ab']` 求值）。
+    旧实现对 `str`/`dict` 走 `list(v)`，会把字符串逐字符、对象逐键展开。
     """
     if v is UNDEF:
         return []
     if type(v) is list:
         return v
-    try:
+    if type(v) is tuple:
         return list(v)
-    except TypeError:
-        return [v]
+    return [v]
 
 
 def _rv(a):
@@ -1602,6 +1635,10 @@ def _rv(a):
 
 def _sort_merge(left, right, comp):
     """`$sort` 比较器路径的归并一步（1.8 `merge` 的逐行移植）。
+
+    比较器口径（2.2.2）：返回 `true` 或正数 → 取右元素（第一个参数排后面）；
+    `false` / `0` / 负数 → 取左元素。旧实现把非布尔返回也按真值判定，于是
+    `$a - $b` 这类**数值**比较器（官方按符号）在负值时也被当成「交换」，结果全错。
     """
     out = []
     ap = out.append
@@ -1609,8 +1646,16 @@ def _sort_merge(left, right, comp):
     nl = len(left)
     nr = len(right)
     while i < nl and j < nr:
-        # 关键：比较器返回真就取右元素。JS 真值判定意味着负数也是真。
-        if comp(left[i], right[j]):
+        r = comp(left[i], right[j])
+        if type(r) is bool:
+            take = r
+        else:
+            try:
+                take = r > 0
+            except TypeError:
+                # 既不是布尔也不是数值：按真值兜底（旧行为，仅防御）
+                take = bool(r)
+        if take:
             ap(right[j])
             j += 1
         else:
@@ -1663,6 +1708,13 @@ def _so_bool_cmp(f):
             return 1
         if r is False:
             return -1 if f(y, x) else 0
+        if isinstance(r, (int, float)):
+            # 数值比较器：按符号（2.2.2 口径），`$a - $b` 升序、`$b - $a` 降序
+            s = (r > 0) - (r < 0)
+            if s > 0 and f(y, x) > 0:
+                # 反向也判「a 在后」：不是严格序。整趟回退归并。
+                raise _NotBoolCmp
+            return s
         raise _NotBoolCmp
     return g
 
@@ -2914,6 +2966,19 @@ def _en_words(n):
     if n == 0:
         return "zero"
     neg, n, groups = n < 0, abs(n), []
+    # 量级表 `_SCALES_EN` 只到 trillion（10^12）。超出时按官方 2.2.2 的口径把
+    # 高位并进**最大量级**再递归，而不是 `_SCALES_EN[i]` 越界：官方
+    # `$formatInteger(10^15, 'w')` = "one thousand trillion"，
+    # `$formatInteger(10^18, 'w')` = "one million trillion"。原实现在 10^15 起
+    # 漏出 `IndexError: tuple index out of range`（语料外，2026-12 补）。
+    top = len(_SCALES_EN) - 1
+    unit = 1000 ** top
+    if n >= unit * 1000:
+        head, rest = divmod(n, unit)
+        txt = _en_words(head) + " " + _SCALES_EN[top]
+        if rest:
+            txt += ", " + _en_words(rest)
+        return ("-" if neg else "") + txt
     while n:
         n, r = divmod(n, 1000)
         groups.append(r)

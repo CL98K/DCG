@@ -263,15 +263,22 @@ def test_runtime_core_semantics_are_correct():
     assert rt._sg(1) == 1 and rt._sg("a") == "a", "$single 必须做单值提升"
     assert rt._ds(1) == 1, "$distinct 对标量返回标量"
     assert rt._so(1) == [1], "$sort 对标量返回单元素数组"
-    # `$sort` 比较器是「返回真就交换」的归并排序，负数是真值
-    assert rt._so([3, 1, 2], lambda a, b: a - b) == [2, 1, 3], \
-        "$sort 比较器按真值判定（与 1.8 一致）"
+    # `$sort` 比较器口径（2.2.2）：布尔 true 或**正数** → 第一个参数排后面；
+    # false / 0 / 负数 → 取左（负数不是「真」）。
+    assert rt._so([3, 1, 2], lambda a, b: a - b) == [1, 2, 3], "$a-$b 升序"
+    assert rt._so([3, 1, 2], lambda a, b: b - a) == [3, 2, 1], "$b-$a 降序"
     assert rt._so([3, 1, 2], lambda a, b: a > b) == [1, 2, 3], "布尔比较器是常规用法"
+    assert rt._so([3, 1, 2], lambda a, b: a < b) == [3, 2, 1], "布尔比较器反向"
     # `$keys` 对数组输入逐元素取键并保序去重；空结果塌缩成 undefined
     assert rt._ky([{"a": 1}, {"b": 2}]) == ["a", "b"], "$keys 数组入参"
     assert rt._ky({}) is rt.UNDEF, "$keys({}) 是 undefined"
-    # `and`/`or` 恒返回布尔（`true and 1` 是 true，不是 1）
+    # `and`/`or` 恒返回布尔（`true and 1` 是 true，不是 1）；undefined 操作数按假计
     assert rt._and(1, 2) is True and rt._or(1, 2) is True, "逻辑运算返回布尔"
+    assert rt._and(rt.UNDEF, True) is False and rt._or(False, rt.UNDEF) is False, \
+        "undefined 操作数按假计（conformance: miss and true -> False）"
+    # 数组型形参只把 list 当数组：str/dict 是**单元素**，不逐字符/逐键展开
+    assert rt._ap("ab", "cd") == ["ab", "cd"], "字符串不逐字符展开"
+    assert rt._ap({"a": 1}, [2]) == [{"a": 1}, 2], "对象不逐键展开"
     # `in` 不是 Python 的 `in`：右侧非数组时按单元素数组比
     assert rt._in("a", "abc") is False, "'a' in 'abc' 是 false"
     assert rt._in(1, [1, 2]) is True, "1 in [1,2] 是 true"

@@ -400,7 +400,7 @@ JSONata 的函数字面量写作 `function($x){ <表达式> }`，**只能**作 `
 
 > 注意：`$map`/`$filter` 的 lambda 只在**无法展开**时出现——未使用 `$position()` 时去调用层直接发列表推导式（源头不保证是数组时套 `_as_list()` 在运行期做单值提升）（接口文档 §4.4「产物里不保留不改变语义的调用层」），lambda 形态留给需要索引/累加器的场景。
 * **函数体规则**（单条表达式、`py{}` 的限制、自由字段绑定、求值时机）：见接口文档 §3.6，不在此重复。
-* 语义基准：以 JSONata 2.2.2 为语义基准（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义；基于 2.2.2）；显式偏离集中见 `JSONata 语法.md` §1.4「与 JSONata 2.2.2 的显式偏离」表（8 条），模型边界差异（输出单值塌缩等）见同章 §1.4.1、仍保留的差异见 §1.4.2。
+* 语义基准：以 JSONata 2.2.2 为语义基准（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义；基于 2.2.2）；显式偏离集中见 `JSONata 语法.md` §1.4「与 JSONata 2.2.2 的显式偏离」表（9 条），模型边界差异（输出单值塌缩等）见同章 §1.4.1、仍保留的差异见 §1.4.2。
 
 ### 6.6 非确定函数与可复现性
 
@@ -466,7 +466,7 @@ schema 声明的固定结构，缺键就该 `KeyError`）；②`expr` 引用同�
 | `index` | `return{i:r for i,r in enumerate(_o)}` |
 | `rows` | `return[{k:r[i]for i,k in enumerate([...字段名...])}for r in _o]` |
 
-嵌套对象按 `type` 发不同 helper：`type:"object"` + `fields` 发 `_ob([(字段名, 值), ...])`（具名对象）；`type:"list"` + `fields` 发 `_rl([按声明序的值, ...])`（位置行，undefined 落 `None`）。这只影响该层嵌套的表示，不改变 `shape` 的返回形态。
+嵌套对象按 `type` 发不同 helper：`type:"object"` + `fields` 发 `_ob([(字段名, 值), ...])`（具名对象；该层字段值全部可证非 undefined 时直接发 `{...}` 字面量）；`type:"list"` + `fields` 发 `_rl([按声明序的值, ...])`（位置行，undefined 落 `None`）。这只影响该层嵌套的表示，不改变 `shape` 的返回形态。
 
 ### 7.4 运行期 helper 与 undefined 哨兵
 

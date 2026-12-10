@@ -94,7 +94,7 @@ IR 共 41 个符号：
 | `&` | 字符串拼接 | 不传播，undefined 当空串 | `_cc` |
 | `=` `!=` | 相等 | 任一侧 undefined → `False` | `_eq` `_ne` |
 | `<` `<=` `>` `>=` | 大小 | 任一侧 undefined → undefined | `_lt` `_le` `_gt` `_ge` |
-| `and` `or` | 逻辑 | 按 JSONata 真值；undefined 参与运算 | `_and` `_or` |
+| `and` `or` | 逻辑 | 按 JSONata 真值；**undefined 操作数按假计**（`miss and true` → `False`）、恒返回布尔、短路；可证两侧恒布尔时发裸 `(a and b)`，否则发 `(_tru(a) and _tru(b))` | `_and` `_or`（裸路径不发 helper） |
 | `in` | 成员 | 与 `=` 同族（任一侧 undefined → `False`） | `_in` |
 
 `BIN_OPS` 是 op → (含义, undefined 家族) 的唯一表；`bin_(op, ...)` 对表外 op 抛 `ValueError`。
@@ -180,7 +180,7 @@ IR 共 41 个符号：
 | `type` | 是 | 八选一（§2.1）；声明不是转换：声明越具体，生成码越能省掉类型判断（§4.2 规则 4） |
 | `optional` | 否 | 默认 `false`；为 `true` 时值可能是 undefined，产物生成一次守卫（undefined → `None`） |
 | `default` | 否 | 字段算出 undefined 时替换成该 JSON 常量；必须与 `type` 相容、与 `fields` 互斥；设了 `default` 不再生成 `None` 分支（§4.2 规则 7） |
-| `fields` | 视 `type` | `type="object"` 时必填且非空（嵌套具名对象，产物 `_ob([(字段名, 值), ...])`）；`type="list"` 时写了就是嵌套位置行（产物 `_rl([值, ...])`，按声明顺序、undefined 落 `None` 保位），不写则必须用 `value`/`expr` 给出列表来源 |
+| `fields` | 视 `type` | `type="object"` 时必填且非空（嵌套具名对象，产物 `_ob([(字段名, 值), ...])`，该层字段值全部可证非 undefined 时直接发 `{字段名: 值, ...}` 字面量）；`type="list"` 时写了就是嵌套位置行（产物 `_rl([值, ...])`，按声明顺序、undefined 落 `None` 保位），不写则必须用 `value`/`expr` 给出列表来源 |
 | `itype` | 否 | 只用于 `type="list"` 且不带 `fields` 的字段：声明元素类型（§2.1 的八选一）。它把类型传到 `$map`/`$filter` 的回调形参，函数体里的算术/比较因此发裸运算：`[v for v in xs if (v>1)]` 而不是 `[... if _gt(v,1)]`，`[(v*2) for v in xs]` 而不是 `[_ml(v,2) ...]`（每元素省一次 helper 调用）。这是声明式承诺：数据里真出现 `null` 或别的类型时，裸运算直接抛 `TypeError` —— 与 required 字段缺键同类，不做静默兜底。不写就等于「元素类型未知」，此时若使用方式已能唯一确定元素类型则按推断走（见下条），否则完全回退到 `itype` 之前的行为 |
 | （推断） | — | `itype` 省略时，生成器会从使用方式反推元素类型（`_infer_elem_types`）：该列表被 `$sum`/`$average`/`$max`/`$min`/`$number` 用过，或它的 `$map`/`$filter` 回调形参参与了算术/顺序比较/只收字符串的函数。任一成立即视同声明。不做运行时探测：推断只是把「已经写出来的用法」的必然含义读出来（`$filter(xs, function($v){$v > 1})` 本身就宣告了 `xs` 是数值数组）。同一字段被推成互相冲突的类型（既当数值又当字符串）时整条推断作废、回退 helper。显式 `itype` 永远优先 |
 
@@ -350,7 +350,7 @@ class Registry:
 * **编译期校验**：参数名是合法 Python 标识符，且不与生成器保留名冲突；参数重复报 `SchemaError`。
 * 求值：`$map` / `$filter` / `$sort` 对行内数组逐元素调用；`$reduce` 带初值折叠；`$each` 按对象键值对回调；`$sift` 过滤对象键；`$groupby` 按回调键分组。全部行内完成，不需要整批状态。
 * 产物形态：`$map` / `$filter` 能证出数组性时展成推导式；`$reduce` 有守卫式内联（能证出 `arr` 是列表就展开成行级 `for` 折叠，否则落 `_rd`）；2.6.2 起 `$each` / `$sift` / `$groupby` 也能叠到语句级（三者运行期结果是容器，没法发推导式，改发 `for` 循环逐元素追加）。语句级内联只在**语句位置**做：`lambda` 体是表达式位置，嵌套进函数字面量时不再语句化、整条回退 helper——产物正确性优先于少一次调用。
-* 语义基准：JSONata 2.2.2（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义）；**显式偏离集中见 `JSONata 语法.md` §1.4 表**（8 条），另有 §1.4.1 的 5 类模型边界差异（输出单值塌缩、函数级宽松、无函数值模型、DCG 扩展、`$string(undefined)`）与 §1.4.2 的 7 条仍保留的差异。
+* 语义基准：JSONata 2.2.2（空数组、`undefined` 元素、比较器返回值约定、`$position` 语义）；**显式偏离集中见 `JSONata 语法.md` §1.4 表**（9 条），另有 §1.4.1 的 5 类模型边界差异（输出单值塌缩、函数级宽松、无函数值模型、DCG 扩展、`$string(undefined)`）与 §1.4.2 的 22 条仍保留的差异。
 
 ### 3.7 非确定函数与注入接口
 
@@ -535,7 +535,7 @@ index -> return {i:r for i,r in enumerate(_o)}
     块内裸 `$` 就是那份整体数据本身，走末尾一个额外形参（产物里 `_py0(D['rows'],D)`）；
     不需要时就只有 `$.链` 那几个形参（产物里 `_py0(D['rows'])`）。
 * `trace`：调试开关；`true` 时额外生成独立调试产物，**正式产物与 `trace=false` 逐字节相同**，不污染热路径。
-* 嵌套表示由 `type` 决定：`type="object"` + `fields` 发 `_ob([(字段名, 值), ...])`（具名对象）；`type="list"` + `fields` 发 `_rl([值, ...])`（按字段声明序的位置行，undefined 落 `None`）。只改该层嵌套的表示，不改 `shape` 的返回形态。
+* 嵌套表示由 `type` 决定：`type="object"` + `fields` 发 `_ob([(字段名, 值), ...])`（具名对象；该层字段值全部可证非 undefined 时直接发 `{...}` 字面量）；`type="list"` + `fields` 发 `_rl([值, ...])`（按字段声明序的位置行，undefined 落 `None`）。只改该层嵌套的表示，不改 `shape` 的返回形态。
 * `type="object"` + `fields` 的字段有两种用法，结构上无从分辨，由 `aggregate` 显式声明：
   * 不标（默认）：该键下是**一列具名行** —— `{"docs": [{"day": 0, ...}, ...]}`。
   * `aggregate: true`：该字段是列容器 —— 每个子键各聚合成一列，可逐层嵌套 —— `{"docsx": {"A": 100, "B": {"B2": [...]}}}`。
@@ -570,7 +570,7 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 1. **每个被引用的下标前缀在有行首语句的位置只取一次**：命名阶段记忆化（`$.5.a.1` → `_a` → `_a1` → `_a2`），任何字段复用同一前缀直接返回已有名字；按计算顺序（依赖拓扑序）解包，被引用字段先算并绑定；只被引用一次的可在使用处内联，未被引用的在组装输出时内联；**输出始终按声明序组装**。提升只在有行首语句的位置生效（`shape:"list"` 的行循环）；`shape:"rows"` 把整行压成一条推导式，同一字段的多次读取在表达式内内联、不落中转变量；安全链（`optional` 路径）前缀同样计入有效提升：安全链引用统一走 `safe_ref()` 令牌化，`plan()` 之后由 `text_of()` 从最近的前缀绑定派生逐段 `_ix_get`，绑定被消费端复用（数据级钩子 `_data_var=="D"` 没有行循环前缀，仍就地拼文本）。
 2. **零恒等赋值、零「只为 return 而生的中转变量」**：不生成 `datas = datas`、`_buf = {'doc': []}; _doc = _buf['doc']`。
    **`append` 绑定是唯一豁免，且由生成器强制发出**：只要产物有行循环，就绑一次 —— `_c=_o.append`，行内改用 `_c([...])`（不写就静态门禁红）。这是 **method hoisting**（消掉每行一次的属性查找）。约束：(a) 只允许绑定 `_o.append`，名字固定为 `_c`；(b) 绑定后必须有调用，否则算纯中转；(c) 其他任何 `x = y.append` 形式仍然禁止。
-3. **输出形状编译期固定**：`list` 直接构造列表；`dict` 生成 `{字段名: [每行值]}` 列式字面量（标了 `aggregate` 的 object 字段逐层展开成子键列；非 `dict` 形状写 `aggregate` → build 期 `SchemaError`，见 §4.1 的「生效条件与失败方式」）；`index` 生成 `{行下标: 行值}`；`rows` 在尾部包一层行 dict 推导式（行字面量仍是 list）。无运行期容器判断。嵌套表示按 `type` 发：`type="object"` + `fields` 发 `_ob(...)`，`type="list"` + `fields` 发 `_rl([...])`（位置行，undefined 落 `None`）。
+3. **输出形状编译期固定**：`list` 直接构造列表；`dict` 生成 `{字段名: [每行值]}` 列式字面量（标了 `aggregate` 的 object 字段逐层展开成子键列；非 `dict` 形状写 `aggregate` → build 期 `SchemaError`，见 §4.1 的「生效条件与失败方式」）；`index` 生成 `{行下标: 行值}`；`rows` 在尾部包一层行 dict 推导式（行字面量仍是 list）。无运行期容器判断。嵌套表示按 `type` 发：`type="object"` + `fields` 发 `_ob(...)`（各值均可证非 undefined 时发 `{...}` 字面量），`type="list"` + `fields` 发 `_rl([...])`（位置行，undefined 落 `None`）。
 4. **无冗余类型转换**：`type` 是声明不是转换；`type=int64` 不插入 `int(...)`，需要转换就在 `expr` 里显式写 `` `int($.x)` ``。快路径：`$string(a) & $string(b)` 直接生成 `_S(a) + _S(b)`，不再套 `_cc(...)`。
 5. **无 `isinstance` 分派链；每个运算符一个专用 helper**：算术/比较/逻辑/拼接各走专用函数，数值守卫走 `_num(v)`、比较守卫走 `_cmp_ok(a,b)`；产物里不内联分派逻辑。
 6. **每次 build 只 `compile` 一次，无空桩**：`generate()` 里 `compile()` 恰好一次。
@@ -629,7 +629,7 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 | 列表元素类型由 `itype` 声明，或由使用方式推断（`$map`/`$filter` 回调形参） | 形参类型可证 → 裸运算：`[v for v in xs if (v>1)]`、`[(v*2) for v in xs]`；未声明且推不出则回退 `_gt` / `_ml` |
 | `type == "any"` 或类型无法静态判定 | helper 调用（`_ad` / `_S` / …，语义安全网） |
 
-**`type` 为 `list` / `object` 的字段不参与本表判据**：它们不是「裸运算还是走 helper」的问题，而是按 §4.1 的嵌套规则组装——字段值是裸读（或安全链），外面套 `_ob([(名, 值), ...])`（`type:"object"` + `fields`）或 `_rl([...])`（`type:"list"` + `fields`，位置行）。参与本表判定的是这两个容器内部标量字段的读写。
+**`type` 为 `list` / `object` 的字段不参与本表判据**：它们不是「裸运算还是走 helper」的问题，而是按 §4.1 的嵌套规则组装——字段值是裸读（或安全链），外面套 `_ob([(名, 值), ...])`（`type:"object"` + `fields`；该层字段值都可证非 undefined 时直接发 `{...}` 字面量）或 `_rl([...])`（`type:"list"` + `fields`，位置行）。参与本表判定的是这两个容器内部标量字段的读写。
 
 **`$boolean` 的内联边界**：`_truthy_provably` 认三类可证节点——① 布尔 / 数值 / 字符串字面量；② schema 里声明了具体 `type`（`bool` / 数值 / `str`）且不是 `optional` 的字段，并在表达式里以字段名引用（`_kind()` 对字段节点查 `_decl_type`，也包含从运算上下文推导出的类型）；③ 由上述可证节点参与的比较 / 逻辑 / 条件结果（`= != < <= > >=`、`and`/`or`/`not`、两布尔支的三元）。
 
@@ -881,7 +881,7 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 | `bind` | `bind(specs, tables) -> dict` | 只校验 + 绑表、不建索引（已建好索引的场景用） |
 | `specs_of` | `specs_of(schema, *, registry=None) -> list` | schema 需要右表建索引的规格列表（按 `$lookup` 出现顺序；槽位号即下标） |
 
-`dcg/__init__.py` 另导出 `__version__`（`"2.6.2"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
+`dcg/__init__.py` 另导出 `__version__`（`"2.6.3"`，与 `pyproject.toml` 的 `version` 逐字一致，由 `tests/test_docs_consistency.py` 守护）。它确实在 `__all__` 里（所以上面按 13 个符号算），但**不是契约符号**：它没有语义条款、不参与能力边界，只是 `dcg` 包的版本标注与 manifest `generator_version` 的数据来源。`dcg/jx/__init__.py` 必须再导出 `compile_expr` / `Unsupported` / `Registry`。
 
 > 安全注解：schema 是**构建期可信输入**。反引号段与 `py{}` 块被原样嵌入产物并在运行期执行任意 Python——`ast.parse` 只约束语法，不拦 `open()` / `__import__`；`Registry` 按 qualname 导入，只支持模块级可导入的函数（lambda/闭包在 build 期报 `Unsupported`）。详见 §3.1（Registry 公开面）、§3.8（反引号段与 `py{}`）与 §7。
 

@@ -15,7 +15,7 @@
 
 import math
 import random
-from decimal import Decimal as _DEC, ROUND_HALF_EVEN
+from decimal import Decimal as _DEC, ROUND_HALF_EVEN, localcontext
 
 import pytest
 
@@ -54,6 +54,16 @@ def _compare(v, p):
         want = _norm(_ro_reference(v, p))
     except BaseException as exc:  # noqa: BLE001 - 对拍就是要比异常
         want = ("raise", type(exc).__name__)
+    # 2026-12 修复（与 edgehunt 报告一致）：p == 0 且整数位超过 28 位时，旧实现
+    # 受 Decimal 默认上下文精度限制落 undefined；2.2.2 在此只做整数化、不做 scaleb，
+    # 应给**精确整数**（参考实现 `$round(1e28)` 给 9999999999999999583119736832）。
+    # 这类组合按「宽精度 Decimal 量化」这一独立口径断言，不再要求与旧实现相同。
+    if (p == 0 and isinstance(v, float)
+            and math.isfinite(v) and abs(v) >= 1e20):
+        with localcontext() as ctx:
+            ctx.prec = 400
+            r = _DEC(repr(v)).quantize(_DEC(1), rounding=ROUND_HALF_EVEN)
+        want = ("int", int(float(r)))
     try:
         got = _norm(rt._ro(v, p))
     except BaseException as exc:  # noqa: BLE001
@@ -131,6 +141,15 @@ def test_undefined_and_non_numeric():
     assert rt._ro("abc", 2) is rt.UNDEF
     assert rt._ro(None, 2) is rt.UNDEF
     assert rt._ro(1.5, "x") is rt.UNDEF
+
+
+def test_large_values_p0_are_exact():
+    """2.2.2：`p == 0` 不做 scaleb，整数位超过 28 位仍给精确整数（参考实现同值）。"""
+    assert rt._ro(1e28) == 9999999999999999583119736832
+    assert rt._ro(-1e28) == -9999999999999999583119736832
+    assert rt._ro(1e100) == 10000000000000000159028911097599180468360808563945281389781327557747838772170381060813469985856815104
+    # p != 0 仍守 28 位边界（参考实现抛 InvalidOperation，这里落 undefined）
+    assert rt._ro(1e28, 2) is rt.UNDEF
 
 
 def test_context_precision_boundary_is_undefined():

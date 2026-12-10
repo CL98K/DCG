@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dcg"
-version = "2.6.2"
+version = "2.6.3"
 description = "Compile a JSON config into a bespoke, dependency-free Python transform function"
 # 长描述用 README（中文，含 §0 快速开始、各节表格与代码块）。不写会得到
 # `Description-Content-Type` 缺失、PyPI / GitHub Release 页只有一个标题的轮子。

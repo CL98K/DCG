@@ -7,6 +7,7 @@ import ast
 import hashlib
 import json
 import importlib as _importlib
+import math as _math
 import os
 import re
 
@@ -1189,7 +1190,11 @@ class _Gen:
             v = self._folded(node[2])
             if v is _NOFOLD or _lit_kind(v) != "num":
                 return _NOFOLD
-            return -v if node[1] == "-" else +v
+            r = -v if node[1] == "-" else +v
+            # 折叠出 inf/nan 会写进产物成为裸 `inf`（NameError），且 2.2.2 对溢出是报错。
+            if type(r) is float and not _math.isfinite(r):
+                return _NOFOLD
+            return r
         if k != _ir.BIN:
             return _NOFOLD
         op = node[1]
@@ -1204,8 +1209,14 @@ class _Gen:
             # bool 不算数值：`true + 1` 在 1.8 里是类型错误，折叠成 2 会改语义。
             if ka == "num" and kb == "num":
                 if op == "+":
-                    return a + b
-                return a - b if op == "-" else a * b
+                    r = a + b
+                elif op == "-":
+                    r = a - b
+                else:
+                    r = a * b
+                if type(r) is float and not _math.isfinite(r):
+                    return _NOFOLD
+                return r
             return _NOFOLD
         if op == "&":
             return a + b if (ka == "str" and kb == "str") else _NOFOLD
@@ -1232,9 +1243,10 @@ class _Gen:
         if op == "??":
             # `??`：只有 undefined 才取右侧（null/0/""/[]/{} 都保留原值）。
             return f"(_e if (_e:={self.emit(a)}) is not _U else {self.emit(b)})"
-        if op in ("+", "-", "*", "/", "%") and self._ok_num(a) \
+        if op in ("+", "-", "*") and self._ok_num(a) \
                 and self._ok_num(b):
-            # 操作数类型可证 -> 裸运算，与目标字段类型无关
+            # 操作数类型可证 -> 裸运算，与目标字段类型无关。
+            # `/`/`%` 不裸发：除零必须落 undefined（`_dv`/`_md`），裸运算会抛 ZeroDivisionError。
             return f"({self.emit(a)}{op}{self.emit(b)})"
         if op == "&" and self._ok_str(a) and self._ok_str(b):
             return f"({self.emit(a)}+{self.emit(b)})"
@@ -1246,13 +1258,16 @@ class _Gen:
                 # 同类可证才裸比较：JSONata 的 `true`/`1`、undefined 参与比较有特例
                 return f"({self.emit(a)}{_CMP_OP[op]}{self.emit(b)})"
         if op in ("and", "or"):
-            # JSONata 的 `and`/`or` **恒返回布尔**（`1 and 2` -> true），Python 的
-            if self._bool_provable(a) and self._bool_provable(b):
+            # 两侧恒为布尔 → 裸 `(a and b)`（返回的仍是布尔，短路天然成立）；
+            # 否则用 `_tru` 包一层：恒返回布尔、undefined 当假，且照样短路
+            # （`false and (1/0)` 不求值右侧）。
+            if self._bool_never_undef(a) and self._bool_never_undef(b):
                 return f"({self.emit(a)} {op} {self.emit(b)})"
+            return f"(_tru({self.emit(a)}) {op} _tru({self.emit(b)}))"
         if op == "in" and self._in_provable(a, b):
             return f"({self.emit(a)} in {self.emit(b)})"
         if self.raw:
-            if op in ("+", "-", "*", "/", "%") and (self.raw == "num" or op == "+"):
+            if op in ("+", "-", "*") and (self.raw == "num" or op == "+"):
                 return f"({self.emit(a)}{op}{self.emit(b)})"
             if op == "&" and self.raw == "str":
                 return f"({self.emit(a)}+{self.emit(b)})"
@@ -1800,6 +1815,46 @@ class _Gen:
             return self._var_proven(node[1], ("bool",))
         return False
 
+    def _bool_never_undef(self, node) -> bool:
+        """节点是否**恒为布尔值**（`True`/`False`，不会漏 undefined）。
+
+        裸 `and`/`or`（`(a and b)`）的前提：Python 的 `and`/`or` 返回的是操作数本身，
+        只有两侧都不可能为 undefined 时才等价于 JSONata 的「恒返回布尔」。一旦某侧
+        可能 undefined，`(x and y)` 会把 undefined 原样漏出去（应得 `False`）。
+        证明只认静态类型（optional 字段 `_decl_type` 返回 None，不计入）。
+        """
+        if not isinstance(node, tuple) or not node:
+            return False
+        k = node[0]
+        if k == _ir.LIT:
+            return type(node[1]) is bool
+        if k == _ir.UNARY:
+            return node[1] == "not" and self._bool_never_undef(node[2])
+        if k == _ir.BIN:
+            op = node[1]
+            if op in ("and", "or"):
+                return (self._bool_never_undef(node[2])
+                        and self._bool_never_undef(node[3]))
+            if op in ("=", "!=", "in"):
+                # `_eq`/`_ne`/`_in` 任一操作数 undefined 也返回 `False`
+                return True
+            if op in _ORDER_OPS:
+                # 大小比较只在两类都不可证时才会落 undefined（`_lt` 的 TypeError）
+                return (self._kind(node[2]) is not None
+                        and self._kind(node[3]) is not None)
+            return False
+        if k == _ir.COND:
+            return (self._bool_never_undef(node[2])
+                    and self._bool_never_undef(node[3]))
+        if k == _ir.FIELD:
+            return self._decl_type(node[1]) == "bool"
+        if k == _ir.INDEX:
+            name = self._const_field_name(node)
+            return name is not None and self._decl_type(name) == "bool"
+        if k == _ir.VAR:
+            return self._var_proven(node[1], ("bool",))
+        return False
+
     def _decl_of(self, node):
         """节点若是一个**已声明字段的读值**，返回它的声明（规范形 spec）。
 """
@@ -1830,6 +1885,66 @@ class _Gen:
             if node[1] in self._params:
                 return False
             return self._decl_type(node[1]) == "list"
+        return False
+
+    def _int_provable(self, node) -> bool:
+        """能否证明数值节点求出**整数**（`$power` 内联的前提之一）。
+
+        Python 的 `int ** int` 恒精确、不会溢出成 inf，也不会得复数；
+        而 `float ** x` 可能溢出（`1e200**2`）或得复数（`(-4)**0.5`）。
+        所以内联 `**` 只认可证整数的基座，其余退回 `_pw`。
+        """
+        k = node[0]
+        if k == _ir.LIT:
+            return self._lit_int(node)
+        if k == _ir.INDEX:
+            name = self._const_field_name(node)
+            return name is not None and self._decl_type(name) in _INT_TYPES
+        if k == _ir.FIELD:
+            return self._decl_type(node[1]) in _INT_TYPES
+        if k == _ir.VAR:
+            return self._var_proven(node[1], _INT_TYPES)
+        if k == _ir.UNARY:
+            return node[1] in ("-", "+") and self._int_provable(node[2])
+        if k == _ir.BIN:
+            return (node[1] in ("+", "-", "*")
+                    and self._int_provable(node[2])
+                    and self._int_provable(node[3]))
+        return False
+
+    def _finite_provable(self, node) -> bool:
+        """能否证明数值节点是**有限**值（`$floor`/`$ceil` 内联的前提）。
+
+        `math.floor`/`math.ceil` 遇 ±inf / NaN 抛原生 `OverflowError` /
+        `ValueError`，而 helper `_fl`/`_ce` 把它们落成 undefined；所以只有
+        「不会是非有限值」的实参才能走内建。整型字段/字面量恒有限；
+        `float64` 声明字段可能是 inf，必须退回 helper。
+        """
+        if node[0] == _ir.LIT:
+            return self._lit_num(node) and _math.isfinite(node[1])
+        if node[0] == _ir.INDEX:
+            name = self._const_field_name(node)
+            if name is not None:
+                return self._decl_type(name) in _INT_TYPES
+            return False
+        if node[0] == _ir.FIELD:
+            return self._decl_type(node[1]) in _INT_TYPES
+        if node[0] == _ir.VAR:
+            return self._var_proven(node[1], _INT_TYPES)
+        if node[0] == _ir.UNARY:
+            return node[1] in ("-", "+") and self._finite_provable(node[2])
+        if node[0] == _ir.BIN:
+            if node[1] not in ("+", "-", "*"):
+                return False
+            # 字面量算术能折叠就直接看结果：`1e308*10` 两个操作数都有限、
+            # 乘积却是 inf —— 只查操作数不够。
+            v = self._folded(node)
+            if v is not _NOFOLD:
+                return _lit_kind(v) == "num" and _math.isfinite(v)
+            # 不可折叠 ⇒ 至少一侧不是字面量，此时能认作有限的只剩整型
+            # （Python `int` 无界，`+`/`-`/`*` 不会溢出成 inf）。
+            return (self._int_provable(node[2])
+                    and self._int_provable(node[3]))
         return False
 
     def _nonneg_provable(self, node) -> bool:
@@ -1902,9 +2017,9 @@ class _Gen:
                 return True
             return all(self._lit_str(x) for x in items)
         if fname == "$floor":
-            return n == 1 and self._ok_num(args[0])
+            return n == 1 and self._finite_provable(args[0])
         if fname == "$ceil":
-            return n == 1 and self._ok_num(args[0])
+            return n == 1 and self._finite_provable(args[0])
         if fname == "$round":
             # 舍入规则本身与 Python `round` 一致（都是 round half to even）。
             return False
@@ -1912,8 +2027,11 @@ class _Gen:
             # helper 把负数映射成 undefined，而 math.sqrt 会抛 ValueError；
             return n == 1 and self._nonneg_provable(args[0])
         if fname == "$power":
-            return (n == 2 and self._ok_num(args[0])
-                    and self._ok_num(args[1]))
+            # 只看「可证整数」：`int ** int` 恒精确，不会溢出成 inf、也不会得复数；
+            # 浮点基座（`1e200**2`）会抛 OverflowError、负底数配非整数次幂
+            # （`(-4)**0.5`）会得复数——两者都得退回 helper `_pw`（math.pow + 捕获）。
+            return (n == 2 and self._int_provable(args[0])
+                    and self._int_provable(args[1]))
         return False
 
     def _inline_text(self, fname: str, args):
@@ -1965,7 +2083,11 @@ class _Gen:
         if fname == "$sqrt":
             return f"math.sqrt({a0})"
         if fname == "$power":
-            return f"({a0}**{self.emit(args[1])})"
+            # Python 把 `-2**2` 解析成 `-(2**2)`：基座若是**裸负字面量**必须加括号，
+            # 否则 `$power(-2,2)` 发出 `(-2**2)` 得 -4（官方 4，静默错值）。
+            # 其余可证整数的基座（名字、`x["k"]`、已带括号的二元/一元式）无需再包。
+            base = f"({a0})" if a0.startswith("-") else a0
+            return f"({base}**{self.emit(args[1])})"
         return None
 
     def _ok_str_or_string_call(self, node) -> bool:
@@ -2750,6 +2872,12 @@ class _Gen:
 
     @staticmethod
     def lit(v) -> str:
+        if type(v) is float and not _math.isfinite(v):
+            # `repr(float('inf'))` 是 `inf`，原样拼进产物会变成未定义名（NameError）。
+            # 非有限数只可能来自溢出字面量或常量折叠，写成显式构造式，语义仍是浮点 inf/nan。
+            if v != v:
+                return "float('nan')"
+            return "float('inf')" if v > 0 else "float('-inf')"
         return repr(v)
 
     # ---------------------------------------------------- py{} 多语句块
@@ -2893,43 +3021,6 @@ class _Gen:
             return f"_df({base},{self.lit(spec['default'])})"
         return base
 
-    def _read_safe(self, spec: dict) -> bool:
-        """读这一格**本身不会抛**（缺键不会 KeyError/TypeError），可以进字面量。
-"""
-        if "default" in spec:
-            return True
-        if spec.get("optional") is True:
-            return True
-        if "const" in spec:
-            return True
-        if "fields" in spec:
-            # 嵌套 object/位置行：这两条路一旦走字面量，就要求**每个子字段**都
-            return all(self._read_safe(s) for s in spec["fields"].values())
-        if "value" in spec:
-            # `value` 分支的实际读法由 `field_value` 决定，与声明的 type 有关。
-            return True
-        if "expr" in spec:
-            return not self._expr_has_path(spec)
-        return True
-
-    def _expr_has_path(self, spec: dict) -> bool:
-        """`expr` 里是否出现 `$.路径`（读原始行）。出现即认为「可能抛」。"""
-        node = self._expr_node(spec)
-        if node is None:
-            return False
-        found = []
-
-        def walk(n):
-            if not isinstance(n, tuple) or not n:
-                return
-            if n[0] in (_ir.FIELD, _ir.INDEX, _ir.ROOT):
-                found.append(1)
-                return
-            for x in _ir.children(n):
-                walk(x)
-        walk(node)
-        return bool(found)
-
     def _emit_object(self, prefix: str, spec: dict) -> str:
         """嵌套 object 的取值：**声明顺序**组装，字段按**作用域内**依赖拓扑序求值。
 """
@@ -2981,8 +3072,9 @@ class _Gen:
             self._nested_scopes.pop()
             self._nested_specs.pop()
             self.cur_field, self.cur_key = prev
-        # `_never_undef` 只回答「值不会是哨兵」，**不回答「路径读得到」**。
-        flat = flat and all(self._read_safe(fields[k]) for k in fields)
+        # 这里曾额外要求「这一格读不会抛」才发字面量（旧的 `_read_safe()`）。实测这条是纯保守：
+        # 字面量与 `_ob` 在读失败时抛的是同一个异常（真错误照样抛），唯一语义
+        # 差别是 undefined 值的键要丢掉 —— 那由上面的 `_never_undef` 已经保证。
         # 列级求值（`_col_value`）在 `return` 之后：令牌占位符由 `plan` 定好后
         if self._nested_col_mode:
             if spec.get("type") == "list":

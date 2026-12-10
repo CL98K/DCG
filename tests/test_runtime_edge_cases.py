@@ -251,3 +251,104 @@ def test_format_base_finite_check_is_a_single_comparison():
     assert "_INF < v < _INF" in code, code
     assert "math." not in code, "有限性检查不该调用 math 函数"
     assert "isinf" not in code and "isnan" not in code, code
+
+
+# --------------------------------------------------------------------- 数值边界
+# 2026-12（edgehunt 报告）：除零、溢出字面量、非有限数的 helper 兜底。
+# 这几条的判据都是「不向外抛原生异常」：helper 只能给 undefined 或中文 TypeError。
+
+def _gen_run(expr, row=None, typ="any"):
+    """最小 schema → `dcg.generate` → exec → run，返回单行单列结果。"""
+    import dcg
+    sch = {"name": "v", "output": {"shape": "list"},
+           "out": {"type": "object",
+                   "fields": {"v": {"type": typ, "expr": expr}}}}
+    ns = {"__name__": "_p"}
+    exec(compile(dcg.generate(sch), "<edge>", "exec"), ns)
+    return ns["run"]([row or {}])[0][0]
+
+
+def test_division_and_modulo_by_zero_are_undefined_in_products():
+    """`/`、`%` 即使操作数类型可证也不发裸运算：裸 `/` 会抛 ZeroDivisionError。"""
+    assert _gen_run("1/0") is rt.UNDEF
+    assert _gen_run("1%0") is rt.UNDEF
+    assert _gen_run("$.a/$.b", {"a": 5, "b": 0}, "int64") is rt.UNDEF
+    assert _gen_run("$.a%$.b", {"a": 5, "b": 0}, "int64") is rt.UNDEF
+    assert _gen_run("$.a/$.b", {"a": 6, "b": 2}, "int64") == 3
+
+
+def test_overflowing_literals_do_not_emit_bare_inf():
+    """`1e400` 解析为 float inf：产物必须是 `float('inf')`，不能是裸 `inf`（NameError）。"""
+    import dcg
+    src = dcg.generate({"name": "v", "output": {"shape": "list"},
+                        "out": {"type": "object",
+                                "fields": {"v": {"type": "any", "expr": "1e400"}}}})
+    assert "float('inf')" in src
+    assert _gen_run("1e400") == float("inf")
+    # 溢出算术不折叠出 `inf` 字面量，运行期得 inf（差异已登记 JSONata 语法.md §1.4.2#18）
+    assert _gen_run("1e308*10") == float("inf")
+
+
+def test_floor_ceil_non_finite_are_undefined():
+    for v in (float("inf"), float("-inf"), float("nan")):
+        assert rt._fl(v) is rt.UNDEF
+        assert rt._ce(v) is rt.UNDEF
+
+
+def _gen_src(expr):
+    import dcg
+    return dcg.generate({"name": "v", "output": {"shape": "list"},
+                         "out": {"type": "object",
+                                 "fields": {"v": {"type": "any", "expr": expr}}}})
+
+
+@pytest.mark.parametrize("expr", ["$floor(1e400)", "$ceil(1e400)",
+                                  "$floor(1e308*10)", "$ceil(1e308*10)"])
+def test_floor_ceil_non_finite_do_not_inline(expr):
+    """`$floor`/`$ceil` 的内联快路径只认可证**有限**的实参。
+
+    `math.floor(float('inf'))` 抛 `OverflowError`，而 helper `_fl` 把它接成
+    undefined。所以非有限实参必须退回 helper —— 这里断言产物里没有
+    `math.floor(`/`math.ceil(`，且运行不抛。
+    """
+    src = _gen_src(expr)
+    assert "math.floor(" not in src and "math.ceil(" not in src
+    assert _gen_run(expr) is rt.UNDEF
+    # 有限实参仍走内联（既有断言，见 test_e2e_flight.py）
+    assert "math.floor(3.7)" in _gen_src("$floor(3.7)")
+
+
+def test_power_negative_literal_base_is_parenthesised():
+    """`$power(-2,2)` 必须是 4：裸负字面量基座不加括号会得 `-2**2` = -4（静默错值）。"""
+    assert _gen_run("$power(-2,2)") == 4
+    assert _gen_run("$power(0-2,3)") == -8
+    # 正数字面量基座保持原样，既有形态断言 `(2**10)` 不变
+    assert "(2**10)" in _gen_src("$power(2,10)")
+    assert _gen_run("$power(2,10)") == 1024
+
+
+def test_power_non_integer_or_negative_fractional_goes_through_helper():
+    """浮点指数/非整数基座不在内联白名单：`float**x` 会溢出或得复数。
+
+    `$power(1e200, 2)` 走 `_pw`（`math.pow`）→ `OverflowError` → undefined；
+    `$power(-4, 0.5)` 官方抛 `TypeError`、DCG 给 undefined（差异已登记）。
+    `int ** int`（如 `$power(10, 400)`）恒精确，保持在整数域里出 10**400，
+    与 §1.4.2 #7「Python 任意精度 int」同族。
+    """
+    assert _gen_run("$power(2,0.5)") == math.sqrt(2)
+    assert _gen_run("$power(-4,0.5)") is rt.UNDEF
+    assert _gen_run("$power(1e200,2)") is rt.UNDEF
+    assert _gen_run("$power(10,400)") == 10 ** 400
+    assert "_pw(" in _gen_src("$power(2,0.5)")
+    # 整数基座 + 整数指数仍是内联 `**`，不引入 helper
+    assert "(10**400)" in _gen_src("$power(10,400)")
+
+
+def test_format_number_non_finite_and_large():
+    """非有限数直接给 NaN/infinity 串（不得死循环）；≥1e21 给完整定点串。"""
+    assert rt._fnm(float("inf"), "#,##0") == "Infinity"
+    assert rt._fnm(float("-inf"), "#,##0") == "-Infinity"
+    assert rt._fnm(float("nan"), "0.00") == "NaN"
+    assert rt._fnm(float("nan"), "#,##0", {"NaN": "?"}) == "?"
+    assert rt._fnm(1e21, "#,##0") == "1,000,000,000,000,000,000,000"
+    assert rt._fnm(1e21, "0") == "1000000000000000000000"

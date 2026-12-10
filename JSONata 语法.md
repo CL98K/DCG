@@ -12,7 +12,7 @@
 | 支持范围 | 65 个函数：A 类行内 55 / B 类高阶 7 / C 类非确定 4（`$sort` 同属 A/B）；永久不支持的构造见 §16.2；想扩展内置算子见 §17，想在不改引擎的前提下接入自己的函数见架构文档 §7.6 |
 | 用在哪里 | schema 的 `expr` 表达式、`value` 取值路径、反引号段，以及 `py{}` 块内部的表达式层 |
 | 求值模型 | 按行求值：表达式在 build 期编译进生成码，运行期无解释器；字段按依赖关系求值、前向引用合法 |
-| 怎么验证 | 语料 264 条例样逐条 `dcg.generate` → `exec` → `run`；正文手写维护（不做逐字节比对）；语料计数以 §18 覆盖统计的合计行为权威 |
+| 怎么验证 | 语料 268 条例样逐条 `dcg.generate` → `exec` → `run`；正文手写维护（不做逐字节比对）；语料计数以 §18 覆盖统计的合计行为权威 |
 | 从哪看起 | §1 阅读前须知（1.1 undefined 与 null / 1.2 `$name` 与读值规则 / 1.3 裸名与产物形态 / 1.4 与 JSONata 2.2.2 的显式偏离）→ §2–§9 语法分类 → §10 数组与对象函数 → §11 表连接（`$lookup`）→ §12–§13 高阶 / 非确定函数 → §14–§15 内联 Python → §16 函数能力总览 → §17 怎么扩展内置算子 → §18 覆盖统计 → §19 缺陷与回归 |
 
 ## 1. 阅读前须知
@@ -40,7 +40,7 @@
 
 ### 1.3 裸名与产物形态
 
-产物形态：每条示例标注生成的 Python 产物形态——「内联（裸代码）」= 直接发 Python 表达式、不调 helper；「helper（`_ad`…）」= 调用 `dcg.runtime` 的专用函数（保留 undefined / 类型守卫）；「内联 Python（反引号段）」= 原样嵌入一个 Python 表达式；「`py{}`」= 发 `run()` 外的模块级辅助函数 `_pyN`（每次 build 只定义一次），调用处写作 `_pyN(...)`，不是内联。能否发裸代码只取决于操作数类型能否在 build 期证明：字面量、required 且已声明类型的字段可以裸；`any`、optional、未声明类型必须走 helper。比较 / 逻辑 / 条件同理：两侧类型同类可证时发裸表达式（`(a<b)`、`(a and b)`、`(x if c else y)`），只有 JSONata 特例才留 helper——混合类型相等（`1 = true` 为 `false`）、可能 `undefined` 的操作数（undefined 传播语义）。有语义一致的 Python 内建等价的列函数也发内建表达式（`len()`、`abs()`、`in`、`split()`、`partition()`、`replace()`、`ljust()`、切片、`sum/max/min`、`bool`、`not`、`math.floor/ceil`、`a**b`、`math.sqrt`）—— `$round` 不在内联表内，恒走 helper `_ro`（舍入规则与 Python `round()` 一致，都是 round half to even；带 precision 时走 `toString()` 十进制移位，与 `round()` 不等价，见 §1.4 表下说明）；`$number`、`$join`、`$type`、`$exists` 等无逐项等价或语义有差异的仍走 helper；`$sqrt` 只在可证非负时内联（负数走 helper 的 undefined 语义）。
+产物形态：每条示例标注生成的 Python 产物形态——「内联（裸代码）」= 直接发 Python 表达式、不调 helper；「helper（`_ad`…）」= 调用 `dcg.runtime` 的专用函数（保留 undefined / 类型守卫）；「内联 Python（反引号段）」= 原样嵌入一个 Python 表达式；「`py{}`」= 发 `run()` 外的模块级辅助函数 `_pyN`（每次 build 只定义一次），调用处写作 `_pyN(...)`，不是内联。能否发裸代码只取决于操作数类型能否在 build 期证明：字面量、required 且已声明类型的字段可以裸；`any`、optional、未声明类型必须走 helper。比较 / 逻辑 / 条件同理：两侧类型同类可证时发裸表达式（`(a<b)`、`(a and b)`、`(x if c else y)`），只有 JSONata 特例才留 helper——混合类型相等（`1 = true` 为 `false`）、可能 `undefined` 的操作数（undefined 传播语义）。`and`/`or` 只有**两侧都恒为布尔**（`_bool_never_undef`：布尔字面量/required 布尔字段/比较/`not`/同构逻辑式/布尔分支的三元）才发裸 `(a and b)`；其余发 `(_tru(a) and _tru(b))`——恒返回布尔、undefined 操作数当假，并且靠 Python 的短路避免求值右侧（`false and (1/0 = 0)` 得 `False`，不抛）。有语义一致的 Python 内建等价的列函数也发内建表达式（`len()`、`abs()`、`in`、`split()`、`partition()`、`replace()`、`ljust()`、切片、`sum/max/min`、`bool`、`not`、`math.floor/ceil`、`a**b`、`math.sqrt`）—— `$round` 不在内联表内，恒走 helper `_ro`（舍入规则与 Python `round()` 一致，都是 round half to even；带 precision 时走 `toString()` 十进制移位，与 `round()` 不等价，见 §1.4 表下说明）；`$number`、`$join`、`$type`、`$exists` 等无逐项等价或语义有差异的仍走 helper；`$sqrt` 只在可证非负时内联（负数走 helper 的 undefined 语义）。
 
 裸代码 vs helper：判定顺序（自上而下，命中即定）：
 
@@ -111,6 +111,21 @@
 | 5 | `$toMillis("bogus")` | 抛 `D3110` | `undefined` | 同上 |
 | 6 | `$match(x, "b")`（字符串 pattern） | 抛 `T0410` | 编译期 `Unsupported` | DCG 只接受正则字面量，字符串 pattern 在 build 期就拒 |
 | 7 | `$string(1234567890123456789)` | `"1234567890123456800"`（double） | `"1234567890123456789"`（任意精度 int） | Python int 与 JS double 的模型差异 |
+| 8 | `$count(null)` | `0` | `1` | `_ct` 对非容器一律按 1 计（`null` 是值，不是「没有值」）；只有 `undefined` 得 `undefined`。`$length(null)` 则两边都是 `undefined` |
+| 9 | `$zip(3)` / `$zip('a')` / `$zip(null)` | `[[3]]` / `[['a']]` / `[]` | `undefined` | 非数组入参一律 undefined（§1.4.1 第 2 条）；`$zip` 只接受数组 |
+| 10 | `$reverse(null)` | `undefined` | `[null]` | `_rv` 把非数组原样包成单元素数组（`$reverse('abc')` 两侧同为 `['abc']`），`null` 因此成 `[null]` |
+| 11 | `$single` / `$spread` / `$distinct` / `$max` / `$min` 传 `null` | 均为 `undefined` | 均为 `null` | 这几个函数把 `null` 当标量原样直通（同样属宽松口径） |
+| 12 | `$formatBase(3.75)` | `'4'`（`Functions.round(v, 0)` 半偶舍入） | `'3'`（`_fb` 用 `int()` 截断） | 文档只承诺整数域；整数入参两边一致，`$formatBase(2.5)` 两边都是 `'2'` |
+| 13 | `$fromMillis(-3.75)` | `1969-12-31T23:59:59.997Z`（先把毫秒截成整数） | `1969-12-31T23:59:59.996Z`（保留亚毫秒，再向下截断到毫秒） | 亚毫秒取整阶段不同；正小数（`$fromMillis(1500.7)`）两边一致 |
+| 14 | `$.a['b']` | `{"b":7}`（字符串谓词当「真值过滤」，对象/数组原样通过） | `7`（带引号下标 = 常量键） | DCG 有意把 `[...]` 里的字符串字面量当键（§3）；2.2.2 的过滤语义在 DCG 里没有对应模型 |
+| 15 | `$sort(null)` | `undefined` | `[null]` | `_so` 把非数组原样包成单元素数组（与 #10 `$reverse(null)` 同族）；`$sort(3)`、`$sort('a')` 两侧一致（都是 `[3]` / `['a']`） |
+| 16 | 嵌套 `$merge` 链（`after: $merge([$merge([$, {...}]), {...}])`，`shape:"list"`） | 抛 `JException: Argument 1 of Object merge must be an array of objects` | 内层 `$merge($)` 得 `undefined`，外层按「undefined 元素跳过」处理 → 静默得 `{'y': 2}`（行数据全丢） | 单层链由 `_ha` 守卫拦住、报 `TypeError: output.after: 返回了 undefined…`；多层时守卫只看到外层结果，内层的 undefined 已被跳过规则吞掉。写法上不要嵌套 `$merge`，把键并进同一层 |
+| 17 | 函数实参个数不对（`$append([1])`、`$count([1],[2])`、`$merge()`…） | 抛 `T0410`/`T1006` 一类的签名错误 | 抛 Python 原生 `TypeError`，消息里是 helper 名：`_ap() missing 1 required positional argument: 'b'` | 参数个数只在运行期校验（不在 build 期）；「抛错」而非静默吞错，符合契约，只是文案不是算子级中文错误 |
+| 18 | 溢出字面量 / 溢出算术（`1e400`、`1e308*10`、`$sum([1e308,1e308])`） | 抛 `JException: Number out of range` | `1e400` 当 `inf`、溢出运算静默得 `inf`/`nan`；`$string(inf)` 落 `undefined`、`1e400 < 1` 得 `false` | 数值模型是 Python float，不校验 double 范围：字面量 `inf` 写成 `float('inf')`（不再 `NameError`）、常量折叠遇非有限数不折叠。差异只剩「该报错却静默」 |
+| 19 | 表达式字面量深嵌套（`[[[…1…]]]` 200 层 / 1000 层，`{'a':{'a':…1}}` 200 层） | 按层数正常求值 | build 期抛 `SyntaxError: too many nested parentheses`（200 层）或 `RecursionError`（1000 层） | codegen 生成嵌套 Python 表达式，撞 CPython 解析 / ast 深度上限；属 build 期原生异常，不是中文 `SchemaError` |
+| 20 | `$string($.x)` / `$clone($.x)` 深嵌套（1000 层 list 或 dict） | 正常（参考实现把递归上限提到 10000） | 抛 `RecursionError`（`_S` 内 `json.dumps`、`_deep` 递归） | Python 默认递归上限 1000。注意 `import jsonata` 会把上限提到 10000，对拍时必须声明解释器状态，否则比较不成立 |
+| 21 | `$number(' 42 ')`、`$number('NaN')`、`$number('42abc')`、`$number('1e400')` | `42`（不剥离首尾空白）、`nan`、抛 `ValueError`、抛 `JException: Number out of range` | 前三者依次 `undefined`、`undefined`、`undefined`，`'1e400'` 得 `inf` | 取严格 JSON 数字串口径且 helper 不抛原生异常：空白/特殊值/尾随字符都由调用方预处理；溢出串按 float 直接得 `inf` |
+| 22 | `$round($.x, p)`（`p ≠ 0`）且系数超过 28 位（`$round(1e28, 2)`、`$round(1e300, -30)`） | 抛 `decimal.InvalidOperation`（未捕获） | `undefined` | helper 不向外抛是本仓库统一约定；`p = 0` 时已改为给精确整数（`$round(1e28)` = `9999999999999999583119736832`，与参考实现一致） |
 
 ## 2. 字面量
 
@@ -537,7 +552,7 @@ schema = {
 
 ## 12. 高阶函数
 
-回调最多接收两个位置参数；`$position()` 只在函数体内可用，表示当前下标。`$sort` 带比较器时，比较器返回 `true` 表示第一个参数应排在第二个参数之后（即交换两者，与 JSONata 2.2.2 一致）。函数体内可以写 `py{}`：块编译成 run() 之外的辅助函数、每元素调用一次；块内**不能引用回调参数**（`$x`），只能读原始行的 `$.字段链`。
+回调最多接收两个位置参数；`$position()` 只在函数体内可用，表示当前下标。`$sort` 带比较器时，比较器的返回按 2.2.2 口径解释：`true` 或**正数**表示第一个参数应排在第二个参数之后（交换两者），`false`/`0`/负数表示取左侧——所以 `$a < $b` 得降序，而 `$a - $b` 这种**数值**比较器得升序（负数不是「真」）。常量比较器（如恒返回 `1`）不是严格序，其顺序不作为契约。函数体内可以写 `py{}`：块编译成 run() 之外的辅助函数、每元素调用一次；块内**不能引用回调参数**（`$x`），只能读原始行的 `$.字段链`。
 
 | 写法 | 输入行 | 结果 | 产物形态 | 说明 |
 |---|---|---|---|---|
@@ -549,8 +564,9 @@ schema = {
 | `$reduce([1, 2, 3], function($a, $b){ $a + $b }, 0)` | — | `6` | helper（`_ad`、`_rd`） | 带初值折叠 |
 | `$each({'a': 1, 'b': 2}, function($v, $k){ $k & '=' & $v })` | — | `['a=1', 'b=2']` | helper（`_cc`、`_ea`） | 按键值对回调 |
 | `$sift({'a': 1, 'b': 2}, function($v){ $v > 1 })` | — | `{'b': 2}` | helper（`_gt`、`_sf`） | 过滤对象键 |
-| `$sort([3, 1, 2], function($a, $b){ $a < $b })` | — | `[3, 2, 1]` | helper（`_lt`、`_so`） | 比较器返回 true 表示交换：`$a < $b` 得到降序 |
+| `$sort([3, 1, 2], function($a, $b){ $a < $b })` | — | `[3, 2, 1]` | helper（`_lt`、`_so`） | 比较器返回 true 或正数表示交换：`$a < $b` 得到降序 |
 | `$sort([3, 1, 2], function($a, $b){ $a > $b })` | — | `[1, 2, 3]` | helper（`_gt`、`_so`） | `$a > $b` 得到升序（与 JSONata 2.2.2 一致） |
+| `$sort([3, 1, 2], function($a, $b){ $a - $b })` | — | `[1, 2, 3]` | helper（`_sb`、`_so`） | **数值**比较器按符号：负数 = 前者在前，得升序（旧实现把负数当真值，得到错序） |
 | `$map([1, 2], function($x){ py{ return 7 } })` | — | `[7, 7]` | 辅助函数 `_pyN`（模块级定义，调用处 `_pyN(...)`） | 函数体内写 `py{}`：每元素执行一次 |
 | `$map([10, 20], function($x){ py{ let t = 2; return t * 3 } })` | — | `[6, 6]` | 辅助函数 `_pyN`（模块级定义，调用处 `_pyN(...)`） | 块内可用 `let` 多语句（不能引用参数 `$x`） |
 | `$map([10, 20], function($x){ py{ return $.base + 1 } })` | `{'base': 100}` | `[101, 101]` | 辅助函数 `_pyN`（模块级定义，调用处 `_pyN(...)`） | 块内读原始行：写 `$.base`（该字段须在 schema 声明），不是 `$x` |
@@ -832,7 +848,7 @@ def _ad(a, b):
 
 写新算子时必须照这个形态：`try` 里只有一条计算，类型判断、undefined 传播、除零处理全部只出现在 `except` 分支里。理由：成功路径没有前置判断（热路径最短）；「Python 算得出来就算成功」是显式语义（`True + 2 == 3`、`'a' + 'b' == 'ab'`、`[1] + [2] == [1, 2]` 一律照收）；异常分支慢不影响批量热路径。
 
-失败文案必须是 `dcg/runtime.py` 的模块级失败文案常量：`_ADD_MSG = "$add: 操作数必须是数值"`、`_SUB_MSG = "$subtract: ..."`、`_MUL_MSG = "$multiply: ..."`、`_DIV_MSG = "$divide: 除数是 0"`、`_MOD_MSG = "$modulo: 除数是 0"`、`_POW_MSG = "$power: 操作数必须是数值"`。不要按 `op` 做 dict 查表：失败路径多一次 hash，成功路径用不到。
+失败文案必须是 `dcg/runtime.py` 的模块级失败文案常量：`_ADD_MSG = "$add: 操作数必须是数值"`、`_SUB_MSG = "$subtract: ..."`、`_MUL_MSG = "$multiply: ..."`、`_DIV_MSG = "$divide: 操作数必须是数值"`、`_MOD_MSG = "$modulo: 操作数必须是数值"`、`_POW_MSG = "$power: 操作数必须是数值"`。不要按 `op` 做 dict 查表：失败路径多一次 hash，成功路径用不到。
 
 分域判定例外：比较四个算子虽然也是 `try: return a < b / except TypeError: return UNDEF`，但它不能靠 EAFP 表达 JSONata 的「同域才可比较」——`<` 对同类型（`'a' < 'b'`、`True < True`）不抛异常，混类型才抛。所以它们的语义等价性依赖「Python 的类型不可比才抛 `TypeError`」，`_cmp_ok` 只为对外语义文档与旧调用方保留，热路径不再经它中转。
 
@@ -844,7 +860,7 @@ def _ad(a, b):
 | 2 能力表 | `dcg/jx/policy.py` 的 `ROW_FUNCS`（A 类）/ `HIGHER_ORDER`（B 类）/ `NONDETERMINISTIC`（C 类） | 归类见 §17.5；改完并集计数会变（现 65），文档与测试里的数字要同步 |
 | 3 发射 | `dcg/codegen.py` 的 `_FN`（函数名 → helper）+ `_OPS`（运算符 → helper）/ `_HIGHER`（高阶 → (helper, 回调参数个数)） | 有内建等价且能证明时进 `_inline_ok` / `_inline_text`（发裸代码），否则发 helper；`_RESERVED` 会自动并入 `_FN` / `_OPS` 的值，无需另改 |
 | 4 契约 | `tests/test_jx_policy.py` 的 `CONTRACT_3_4` 手抄清单 | 这份清单刻意与 policy 分开手写，用来发现两侧漂移；`test_whitelist_matches_contract_3_4` 断言相等 |
-| 5 语料 | `examples/jx/*.jx` 加 `=== 标题` 记录（现 16 个文件、264 例） | 每条例样都会被真实执行；§18 覆盖统计的计数随之变 |
+| 5 语料 | `examples/jx/*.jx` 加 `=== 标题` 记录（现 16 个文件、268 例） | 每条例样都会被真实执行；§18 覆盖统计的计数随之变 |
 | 6 文档 | 本文 §2–§16（该算子所属类别）+ §16.1 的「共 65 个」+ README §3.4「支持度总览」 | 正文是手写的，直接改 `.md`；`tests/gen_jsonata_manual.py` 只是回填工具、不被任何测试调用，跑它会把手写正文覆盖回旧渲染结果 |
 
 配套的自检（不算「改动点」，但会立即打红）：`tests/test_docs_consistency.py` 钉住 `len(HELPERS) == 99`、`len(runtime.__all__) == 109`、A 类 55 / B 类 7 / C 类 4 / `STRUCTURAL` 10 个键、三表去重并集 65、`SOURCE_NEEDS_MATH == {"_fl","_ce","_sq"}`；`tests/test_codegen_snapshot.py` 逐名对拍 `SOURCE` 与 `HELPERS`。加一个算子必须同步改这些数字，否则「能力表 / 产物 / 文档 / 语料」四者之间必然对不上。
@@ -885,7 +901,7 @@ def _ad(a, b):
 
 1. undefined 是独立单例对象，不是 `0`、`0.0`、`False`、`None`、`''`；比较必须用身份比较 `is`，产物里任何 `_U ==` 写法都会被 `tests/test_sentinel_integrity.py` 打红。
 2. 传播规则六条：`&` 不传播（undefined 当空串）；`or` / `and` 参与；`=` / `!=` 遇 undefined 返回 `false`；大小比较遇 undefined 返回 undefined；数组字面量跳过 undefined；对象字面量丢弃 undefined 键。
-3. 不把异常静默吞成错值，但「抛错」只约束算子级 helper：算术/比较/逻辑/拼接等算子的 EAFP 默认规则是——含 undefined 的操作数传播 undefined，否则抛带算子名的 `TypeError`（如 `'a' + 1` → `TypeError: $add: 操作数必须是数值`）。函数级 helper 按各自函数语义处理非预期类型，多数返回 `undefined`（`$length(5)`、`$floor('a')`、`$abs('a')`、`$indexOf(5,'x')`、`$sqrt(-1)`），少数有专属错误（`$sum` 元素不可累加 → `TypeError: $sum: 元素必须是数值`）。以各函数表为准，不要把算子级的「两种结局」套到函数级 helper 上。
+3. 不把异常静默吞成错值，但「抛错」只约束算子级 helper：算术/比较/拼接等算子的 EAFP 默认规则是——含 undefined 的操作数传播 undefined，否则抛带算子名的 `TypeError`（如 `'a' + 1` → `TypeError: $add: 操作数必须是数值`）。**逻辑算子例外**：`and`/`or` 恒返回布尔、undefined 操作数按假计（`miss and true` 得 `false`，与 conformance 的 edge 用例同口径），且短路——右侧只在需要时才求值。函数级 helper 按各自函数语义处理非预期类型，多数返回 `undefined`（`$length(5)`、`$floor('a')`、`$abs('a')`、`$indexOf(5,'x')`、`$sqrt(-1)`），少数有专属错误（`$sum` 元素不可累加 → `TypeError: $sum: 元素必须是数值`）。以各函数表为准，不要把算子级的「两种结局」套到函数级 helper 上。
 4. **`type` 是声明不是转换**：算子不得偷偷把 `str` 变成 `int`；需要转换就必须让用户显式写 `$number` / `$string`。
 5. **`null` 是值不是缺失**：`null + 1` 报 `TypeError: $add: 操作数必须是数值`（不是 undefined，也不是 1）。
 
@@ -903,7 +919,7 @@ def _ad(a, b):
 | 需要 `math` 的 helper | `_fl` `_ce` `_sq`（`SOURCE_NEEDS_MATH`） | `tests/test_codegen_snapshot.py`、`tests/test_docs_consistency.py` |
 | 保留字段名 | `rows` `row` `r` `out` `ap` `_`（`_` 前缀整体禁用） | `dcg/schema.py::_check_fname` |
 | undefined 语义条数 | 6 条 | `dcg/runtime.py::UNDEFINED_SEMANTICS` |
-| 语料例数 | 264 例 / 16 个 `.jx` 文件 | `tests/test_jsonata_manual.py`、本文 §18 |
+| 语料例数 | 268 例 / 16 个 `.jx` 文件 | `tests/test_jsonata_manual.py`、本文 §18 |
 | 生成一次 `compile()` | 恰好 1 次 | `tests/test_codegen_snapshot.py` |
 
 ### 17.8 命名与产物纪律
@@ -938,10 +954,10 @@ def _ad(a, b):
 | 11_rejected.jx | 编译期永久拒绝清单（DCG 接口实现细节文档 §3.10） | 23 |  |
 | 12_funcs.jx | 数组 / 高阶 / 字符串与数值函数（全部已支持） | 43 |  |
 | 13_known_defects.jx | 仍然存在的缺陷（运行期错误结果 / 异常） | 0 |  |
-| 14_fixed_regressions.jx | 已修复（回归保护） | 33 | fixed 33 |
+| 14_fixed_regressions.jx | 已修复（回归保护） | 37 | fixed 37 |
 | 15_py_block.jx | py{} 多语句代码块 | 34 |  |
 | 16_new_funcs.jx | 2.2.2 新增函数（$match / $zip / $clone / 两个 URL 编解码 / 整数与时间格式化） | 20 |  |
-| **合计** | 正常 231 ｜ 未实现(gap) 0 ｜ 仍存缺陷(defect) 0 ｜ 已修复(fixed) 33 | **264** |  |
+| **合计** | 正常 231 ｜ 未实现(gap) 0 ｜ 仍存缺陷(defect) 0 ｜ 已修复(fixed) 37 | **268** |  |
 <!-- gen:corpus-table:end -->
 
 ## 19. 已知缺陷与回归保护
@@ -952,7 +968,7 @@ def _ad(a, b):
 
 ### 19.2 已修复（`state: fixed`，回归保护）
 
-共 33 条，断言的是**正确值**（源：`14_fixed_regressions.jx`）；修复后重新冻结，再退化就会变红。
+共 37 条，断言的是**正确值**（源：`14_fixed_regressions.jx`）；修复后重新冻结，再退化就会变红。
 
 | 表达式 | row | 实测（正确值） | 修复前 / 说明 |
 |---|---|---|---|
@@ -989,6 +1005,10 @@ def _ad(a, b):
 | $.m[0] | {'m': None} | TypeError: 'NoneType' object is not subscriptable | v2.1 起 required 字段一律裸链（`R['m'][0]`，`null[0]` 抛真实 `TypeError`）。要容错请声明 `optional: true`：含整数下标的路径在 `optional` 下整条走 `_ix_get`（`.get` 快链只对纯名字段成立，规则见接口文档 §4.4 的「四种读法一张表」），`null[0]` 得 `null`；若同一路径是纯名字段且声明了具体 `type`，则走 `.get(k,_U)` 快链，中间层不是字典时仍抛 `AttributeError`。 |
 | $round(n) | {'n': 2.5} | 2 | 舍入方向是 round half to even：`$round` 恒走 `_ro` 的 `ROUND_HALF_EVEN`。仍不能内联 `round()`——带 precision 时走 `toString()` 十进制移位（`$round(2.675,2)` = 2.68，`round(2.675,2)` = 2.67）。 |
 | $count('abc') | {} | 1 | 返回 undefined。修复：`_ct` 对非容器一律按 1 计（`$count('abc')` = 1、`$count({'k':1})` = 1、`$count([1,2,3])` = 3）；与 `$length` 不同——`$length(5)` 返回 undefined（长度只对字符串/数组/对象有定义）。 |
+| $join(['a', 'b']) | {} | 'ab' | `_jn(a, sep)` 的 `sep` 原本是**必填位置参数**，而 JSONata 的签名是 `$join(array[, separator])`（省略 = 空串），单参调用会漏出 `TypeError: _jn() missing 1 required positional argument: 'sep'`。改成 `sep=UNDEF`（UNDEF 当空串）后与官方一致：`$join(['a','b'])` = 'ab'、`$join('abc')` = 'abc'。 |
+| $formatInteger(1000000000000000, 'w') | {} | 'one thousand trillion' | `_en_words` 直接取 `_SCALES_EN[i]`（表只到 trillion），10^15 起漏出 `IndexError: tuple index out of range`。修复：超出最大量级时把最高一组并进最大量级再递归（10^18 = "one million trillion"）；官方 jsonata-python 在 ≥2^53 附近有 float 精度瑕疵，DCG 全程整数 `divmod`，末组正确。 |
+| null / 2 | {} | TypeError: $divide: 操作数必须是数值 | 失败文案原为「除数是 0」，但除数为 0 时 `_dv` 走 `ZeroDivisionError` 返回 undefined（JSONata 语义），这条文案只出现在**操作数不是数值**的 `TypeError` 路径上，即「`null / 2` 报除数是 0」，文案与事实相反。修复：文案改为操作数说明；语义不变（仍抛 `TypeError`，官方对 `null / 2` 同样报错）。 |
+| null % 2 | {} | TypeError: $modulo: 操作数必须是数值 | 同源：`_MOD_MSG` 原为「除数是 0」，只在非数值操作数路径触发，已同步改为操作数说明。 |
 
 ## 附录 A：易错点速查
 

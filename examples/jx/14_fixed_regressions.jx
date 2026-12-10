@@ -1,6 +1,6 @@
 # file: 14_fixed_regressions.jx
 # title: 已修复（回归保护）
-# desc: 这里每一条都**曾经**是错误行为 —— 原 `13_known_defects.jx` 里的 **18 条**（16 条来自 2026-10-17 的引擎修复批次：内部 undefined 哨兵从字面量 `0` 改为唯一对象、null 字面量、`? :` 假分支、`$number`、常量 0 与布尔 `false` 的处理；`in` 运算符随后也修复），加上布尔类型的一组补充样例。修复之后它们被**重新冻结为正确值**，并与官方 `jsonata-python` **逐例交叉复核一致**（复现日期 2026-10-17 00:51 (Asia/Shanghai)）。
+# desc: 这里每一条都**曾经**是错误行为 —— 起点是 `13_known_defects.jx` 的首批 18 条（16 条来自 2026-10-17 的引擎修复批次：内部 undefined 哨兵从字面量 `0` 改为唯一对象、null 字面量、`? :` 假分支、`$number`、常量 0 与布尔 `false` 的处理；`in` 运算符随后也修复），此后每修一条缺陷就把该例迁到这里，逐条累加（不再写死条数，见 §18 覆盖统计表的 auto 计数）。修复之后它们被**重新冻结为正确值**，并与官方 `jsonata-python` **逐例交叉复核一致**（复现日期 2026-10-17 00:51 (Asia/Shanghai)）。
 # desc: 用途是**回归保护**：断言的是**正确值**，将来再退化就会变红。**禁止**把这些条目改回"断言错误行为"，也**禁止**用 `pytest.skip` / `xfail` 盖过去（本项目硬规矩：通过 ≠ 跳过）。仍未修好的 3 条留在 `13_known_defects.jx`。
 
 === in 运算符
@@ -228,3 +228,29 @@ expect: 1
 type: int
 state: fixed
 note: 原缺陷：返回 undefined。修复：`_ct` 对非容器一律按 1 计（`$count('abc')` = 1、`$count({'k':1})` = 1、`$count([1,2,3])` = 3）；与 `$length` **不同**——`$length(5)` 返回 undefined（长度只对字符串/数组/对象有定义）。
+
+=== $join 省略分隔符（签名是 array[, separator]）
+expr: $join(['a', 'b'])
+expect: 'ab'
+type: str
+state: fixed
+note: 原缺陷：`_jn(a, sep)` 的 `sep` 是必填位置参数，而 JSONata 的签名是 `$join(array[, separator])`（省略 = 空串）。单参调用漏出 Python 的 `TypeError: _jn() missing 1 required positional argument: 'sep'`。修复后与官方一致：`$join(['a','b'])` = 'ab'、`$join('abc')` = 'abc'（标量按单元素序列处理）。
+
+=== $formatInteger 英文单词超出 trillion 量级
+expr: $formatInteger(1000000000000000, 'w')
+expect: 'one thousand trillion'
+type: str
+state: fixed
+note: 原缺陷：`_en_words` 直接取 `_SCALES_EN[i]`（表只到 trillion，10^12），10^15 起漏出 `IndexError: tuple index out of range`。修复后按官方口径把最高一组并进最大量级再递归：10^15 = "one thousand trillion"、10^18 = "one million trillion"。官方 jsonata-python 在 ≥2^53 附近有 float 精度瑕疵（`$formatInteger(1234567890123456789,'w')` 的末组得 768，真实值是 789），DCG 全程整数 `divmod`，末组正确。
+
+=== `/` 的失败文案不再误称「除数是 0」
+expr: null / 2
+expect: raise:TypeError:$divide: 操作数必须是数值
+state: fixed
+note: 原缺陷：`_DIV_MSG` 的文案是「除数是 0」，但除数为 0 时 `_dv` 走 `ZeroDivisionError` 返回 undefined（JSONata 语义），这条文案只会在**操作数不是数值**的 `TypeError` 路径上出现 —— 即「`null / 2` 报除数是 0」，文案与事实相反。修复：文案改为与其余算术算子一致的操作数说明；语义不变（仍是 `TypeError`，官方 jsonata 对 `null / 2` 同样报错）。
+
+=== `%` 的失败文案同上
+expr: null % 2
+expect: raise:TypeError:$modulo: 操作数必须是数值
+state: fixed
+note: 与 `/` 同源：`_MOD_MSG` 原为「除数是 0」，实际只出现在非数值操作数的 `TypeError` 路径（`ZeroDivisionError` 返回 undefined），已同步改为操作数说明。
