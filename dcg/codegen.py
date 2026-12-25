@@ -39,21 +39,6 @@ __all__ = ["generate", "build", "gen_name", "canonical_json", "schema_sha1"]
 #: 产物取 helper 的唯一方式（见模块 docstring 的 helper 出处说明）。
 _RUNTIME_IMPORT = "from dcg.runtime import *"
 
-#: 内联 helper 时的传递依赖闭包；现行产物不内联 helper，取值一律走 helper 调用。
-_DEPS = {
-    "_ad": ("_num",), "_sb": ("_num",), "_ml": ("_num",), "_dv": ("_num",),
-    "_md": ("_num",), "_pg": ("_num",), "_neg": ("_num",), "_pos": ("_num",),
-    "_ab": ("_num",), "_ce": ("_num",), "_fl": ("_num",), "_ro": ("_num",),
-    "_sq": ("_num",), "_pw": ("_num",),
-    "_lt": ("_cmp_ok",), "_le": ("_cmp_ok",), "_gt": ("_cmp_ok",),
-    "_ge": ("_cmp_ok",), "_cmp_ok": ("_num",),
-    "_eq": ("_num",), "_ne": ("_eq",), "_in": ("_eq",), "_cn": ("_eq",),
-    "_nt": ("_tru",), "_or": ("_tru",), "_and": ("_tru",),
-    "_ix": ("_S",), "_jn": ("_S",),
-    "_S": ("_ja", "_jo", "_jsonable"),
-    "_jsonable": ("_ja", "_jo"),
-}
-
 #: jx 函数 -> runtime helper
 _INLINE_KIND = {
     "$length": "num", "$count": "num", "$sum": "num", "$max": "num",

@@ -119,6 +119,18 @@ class TestSingleSourceOfTruth:
         """产物用 `from dcg.runtime import*` 取 helper；下划线名必须在 `__all__` 里。"""
         missing = (set(rt.HELPERS) | {"_U", "UNDEF"}) - set(rt.__all__)
         assert not missing, f"`__all__` 缺 {sorted(missing)}，产物会 NameError"
+        assert len(rt.__all__) == len(set(rt.__all__)), "`__all__` 含重复名称"
+        assert rt.__all__ == sorted(rt.__all__), "`__all__` 必须按名称排序"
+        absent = [name for name in rt.__all__ if not hasattr(rt, name)]
+        assert not absent, f"`__all__` 含 runtime 中不存在的名称：{absent}"
+
+        imported = {}
+        exec("from dcg.runtime import *", imported)
+        imported_names = set(imported) - {"__builtins__"}
+        assert imported_names == set(rt.__all__), (
+            "实际 `from dcg.runtime import *` 导入名称与 `__all__` 不一致："
+            f"extra={sorted(imported_names - set(rt.__all__))}, "
+            f"missing={sorted(set(rt.__all__) - imported_names)}")
 
 
 #: 对拍取值电池：覆盖 undefined/null/bool/数值边界/字符串/容器。

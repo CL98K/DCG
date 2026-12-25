@@ -400,6 +400,32 @@ class TestBuildManifest:
         else:
             assert "_g=globals()" in src
 
+    @pytest.mark.parametrize("mode", ["raw", "debug", "release"])
+    def test_runtime_traceback_points_to_generated_file_and_line(self, tmp_path, mode):
+        """All modes keep ordinary Python runtime traceback locations on disk."""
+        sch = _schema({
+            "value": {"type": "any", "expr": "py{ return int($.value) }"},
+        })
+        manifest = dcg.build(sch, str(tmp_path / mode), name="trace_" + mode,
+                             mode=mode)
+        artifact = manifest["artifact"]
+        ns = {}
+        with open(artifact, "r", encoding="utf-8") as f:
+            exec(compile(f.read(), artifact, "exec"), ns)
+
+        with pytest.raises(ValueError) as caught:
+            ns["run"]([{"value": "not-an-int"}])
+
+        frames = caught.value.__traceback__
+        while frames is not None:
+            frame = frames.tb_frame
+            if frame.f_code.co_filename == artifact:
+                assert frames.tb_lineno > 0
+                break
+            frames = frames.tb_next
+        else:
+            pytest.fail("runtime traceback did not include generated artifact path")
+
 
 # --------------------------------------------------------------------------
 # 8. `$string` 只在可证整数时内联（既有缺陷修复的守护）
