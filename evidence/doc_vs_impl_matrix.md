@@ -19,8 +19,8 @@
 签名（`inspect.signature` 实测）：
 
 ```
-generate(schema: 'dict', *, cython: 'bool' = False, inline_optional: 'bool' = True, inline_all: 'bool' = False, registry=None, strict_qualname: 'bool' = True) -> 'str'
-build(schema: 'dict', out_dir: 'str', *, name: 'str | None' = None, overwrite: 'bool' = False, inline_all: 'bool' = False, registry=None, strict_qualname: 'bool' = True) -> 'dict'
+generate(schema: 'dict', *, cython: 'bool' = False, inline_optional: 'bool' = True, registry=None, strict_qualname: 'bool' = True, mode: 'str' = 'debug') -> 'str'
+build(schema: 'dict', out_dir: 'str', *, name: 'str | None' = None, overwrite: 'bool' = False, registry=None, mode: 'str' = 'debug', strict_qualname: 'bool' = True) -> 'dict'
 compile_expr(src: 'str', *, loc_base=(1, 1), registry=None) -> 'tuple'
 ```
 
@@ -61,7 +61,7 @@ compile_expr(src: 'str', *, loc_base=(1, 1), registry=None) -> 'tuple'
 | 永久拒绝 | **10 个键 / 13 条现象**（`$$` 不在 10 键内，另计一条） | `python -c "from dcg.jx import policy as p;print(len(p.STRUCTURAL))"` |
 | qualname 导入 | 钩子 `_sh` 与 rfunc `_x` 用**同一套**「从长到短试」，`pkg.mod.Class.method` 支持 | 见上 A-19 |
 | `generate` / `build` | 都带 `registry=` 与 `strict_qualname=`（见 §0 签名实测） | 见上 B-01 |
-| `inline_all` | `generate` / `build` 的产物形态开关（默认 `False`）。`False` 是 debug 形态：产物与旧版逐字节相同；`True` 是 release 形态：不发 `run()` 内的 `_g=globals()` 与 helper 局部绑定，且 optional 字段也按声明的 `type` 判可证（即信任声明，数据违约时抛 Python 原生异常而非返回 `undefined`）。只改产物形态，不改 JSONata 语义。CLI 同义开关是 `--inline-all`（见 README §7.4、`DCG 接口实现细节文档.md` §4.3） | `grep -n 'inline_all' dcg/codegen.py`；`python -m pytest tests/test_doc_products.py tests/test_docs_consistency.py -q` |
+| `mode` | `generate` / `build` 支持 `raw` / `debug` / `release`，默认 `debug`；CLI 使用 `--mode`，manifest 记录所选模式。`raw` 保留更多 runtime helper 与原始运算形态，`debug` 保留可读调试绑定，`release` 按可证明的 schema 类型启用更激进优化。三者只改产物形态，不改变合规输入的 JSONata 语义；release 对违约数据可抛原生 Python 异常 | `inspect.signature(dcg.generate)` / `inspect.signature(dcg.build)`；`python -m pytest tests/test_inline_all.py -q` |
 
 ## 4. 已知不设断言的项（如实登记）
 
