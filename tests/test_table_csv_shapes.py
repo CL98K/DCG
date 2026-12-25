@@ -78,7 +78,8 @@ def test_shape_dict_rows_keeps_the_old_path():
     assert t.columns is None
     assert t._pos is None
     assert t.rows is not CUSTOMERS_DICT          # 外层容器是新的
-    assert t.rows[0] is CUSTOMERS_DICT[0]        # 行对象没被复制
+    assert t.rows[0] == CUSTOMERS_DICT[0]         # 行数据快照内容一致
+    assert t.rows[0] is not CUSTOMERS_DICT[0]     # dict 行被复制并冻结
     assert t.index(key="id").gv(1, "name") == "Ada"
 
 
@@ -196,13 +197,15 @@ def test_csv_rows_are_not_copied():
     """`t.rows[0] is 传入的那个 list 对象`——证明实现没把 list 行复制成 dict。"""
     raw = [[1]]
     t = Table([["id"], raw])
-    assert t.rows[0] is raw[0]
+    assert t.rows[0] == raw[0]
+    assert t.rows[0] is not raw[0]
     assert t.columns == ("id",)
 
     # 多行也是每个行对象原样进来
     t2 = Table([list(CUSTOMERS_COLS), CUSTOMERS_DATA])
     for i, row in enumerate(CUSTOMERS_DATA):
-        assert t2.rows[i] is row
+        assert t2.rows[i] == row
+        assert t2.rows[i] is not row
 
     # 外层容器本身是新列表（不改调用方的容器），但元素同一个
     assert t2.rows is not CUSTOMERS_DATA
@@ -218,11 +221,13 @@ def test_csv_rows_stay_lists_after_indexing():
     every.gar(1)
     every.aggs(1, "id", "sum")
     # 索引里存的就是原对象（`a` 返回 `all` 桶里的行列表，其元素是行引用）
-    assert every.a(1)[0] is raw[0]
+    assert every.a(1)[0] == raw[0]
+    assert every.a(1)[0] is not raw[0]
     # `one`/`first` 索引的 `g` 直接给行引用本身
-    assert t.index(key="id", strategy="first").g(1) is raw[0]
-    assert type(t.rows[0]) is list
-    assert t.rows[0] is raw[0]
+    assert t.index(key="id", strategy="first").g(1) == raw[0]
+    assert t.index(key="id", strategy="first").g(1) is not raw[0]
+    assert type(t.rows[0]).__name__ == "_FrozenList"
+    assert t.rows[0] is not raw[0]
     assert type(t.rows[0]) is not dict
 
 

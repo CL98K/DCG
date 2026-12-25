@@ -183,7 +183,88 @@ jobs:
           else
             python -m pip install "pytest>=7"
           fi
+          # Build is used below to exercise the published wheel and sdist,
+          # rather than only the editable install used by the test suite.
+          # Keep the upper bound so the build frontend remains usable on the
+          # Python 3.8 leg while the project still supports Python >=3.8.
+          python -m pip install "build>=1.2,<2"
           python -m pip install -e .
+
+      # Packaging smoke: every Python leg must produce both distribution
+      # formats and import the wheel from outside the checkout.  The venv is
+      # deliberately under RUNNER_TEMP so a successful import cannot fall
+      # back to the repository's source tree.
+      - name: build and smoke-test distributions
+        shell: bash
+        run: |
+          set -euo pipefail
+          dist_dir="$RUNNER_TEMP/dcg-dist-${{ matrix.python-version }}"
+          smoke_dir="$RUNNER_TEMP/dcg-wheel-smoke-${{ matrix.python-version }}"
+          smoke_venv="$RUNNER_TEMP/dcg-wheel-venv-${{ matrix.python-version }}"
+          sdist_smoke_dir="$RUNNER_TEMP/dcg-sdist-smoke-${{ matrix.python-version }}"
+          sdist_venv="$RUNNER_TEMP/dcg-sdist-venv-${{ matrix.python-version }}"
+          rm -rf "$dist_dir" "$smoke_dir" "$smoke_venv" "$sdist_smoke_dir" "$sdist_venv"
+          mkdir -p "$dist_dir" "$smoke_dir" "$sdist_smoke_dir"
+
+          python -m build --wheel --sdist --outdir "$dist_dir"
+          test "$(find "$dist_dir" -maxdepth 1 -name '*.whl' | wc -l)" -eq 1
+          test "$(find "$dist_dir" -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          ls -l "$dist_dir"
+
+          python -m venv "$smoke_venv"
+          if [ -x "$smoke_venv/bin/python" ]; then
+            venv_python="$smoke_venv/bin/python"
+          else
+            venv_python="$smoke_venv/Scripts/python.exe"
+          fi
+          test -x "$venv_python"
+          "$venv_python" -m pip install --no-deps "$dist_dir"/*.whl
+          (
+            cd "$smoke_dir"
+            "$venv_python" -X utf8 - <<'PY'
+          import dcg
+          import os
+
+          workspace = os.path.realpath(os.environ["GITHUB_WORKSPACE"])
+          installed = os.path.realpath(dcg.__file__)
+          try:
+              inside_workspace = os.path.commonpath((workspace, installed)) == workspace
+          except ValueError:
+              # Windows can place RUNNER_TEMP and GITHUB_WORKSPACE on
+              # different drives; that is also necessarily outside checkout.
+              inside_workspace = False
+          assert not inside_workspace, installed
+          print("wheel import:", installed)
+          PY
+          )
+
+          # Do the same smoke import from the real sdist, not just from the wheel.
+          # This catches MANIFEST.in/package-data omissions that a successful sdist
+          # build alone cannot detect.
+          python -m venv "$sdist_venv"
+          if [ -x "$sdist_venv/bin/python" ]; then
+            sdist_python="$sdist_venv/bin/python"
+          else
+            sdist_python="$sdist_venv/Scripts/python.exe"
+          fi
+          test -x "$sdist_python"
+          "$sdist_python" -m pip install --no-deps "$dist_dir"/*.tar.gz
+          (
+            cd "$sdist_smoke_dir"
+            "$sdist_python" -X utf8 - <<'PY'
+          import dcg
+          import os
+
+          workspace = os.path.realpath(os.environ["GITHUB_WORKSPACE"])
+          installed = os.path.realpath(dcg.__file__)
+          try:
+              inside_workspace = os.path.commonpath((workspace, installed)) == workspace
+          except ValueError:
+              inside_workspace = False
+          assert not inside_workspace, installed
+          print("sdist import:", installed)
+          PY
+          )
 
       # 语法底线：用 3.8 的语法规则解析全部源码。
       # 这一步比 pytest 更早失败，且给出精确的文件:行号，
@@ -967,4 +1048,3 @@ jobs:
           ls -l dcg/_accel || true
           echo "----- _tmp/accel-bench.json (head) -----"
           head -c 2000 _tmp/accel-bench.json || true
-

@@ -40,6 +40,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import dcg  # noqa: E402
+from dcg.codegen_analysis import cse_key, finite_number, literal_kind, literal_truth  # noqa: E402
+
+
+def test_codegen_analysis_literal_helpers_keep_scalar_edge_semantics():
+    assert literal_kind(True) == "bool"
+    assert literal_kind(1) == literal_kind(1.5) == "num"
+    assert literal_kind(None) == "null"
+    assert literal_kind("x") == "str"
+    assert literal_truth(False) is False
+    assert literal_truth(0) is False
+    assert literal_truth("") is False
+    assert literal_truth(1) is True
+    assert finite_number(1.0)
+    assert not finite_number(True)
+    assert not finite_number(float("inf"))
+    assert not finite_number(float("nan"))
+
+
+def test_codegen_analysis_cse_key_ignores_nested_locations_only():
+    left = ("call", "$f", [("lit", 3, (1, 2))], (4, 5))
+    right = ("call", "$f", [("lit", 3, (8, 9))], (10, 11))
+    assert cse_key(left) == cse_key(right)
+    assert cse_key(("pair", (1, 2), "payload")) == ("pair", (1, 2), "payload")
 
 
 def _gen(fields, shape="list", name="t"):

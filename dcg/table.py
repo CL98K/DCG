@@ -12,7 +12,7 @@
     t.index(key="region", mode="loose", strategy="all")
     out = run(orders, {"customers": t})      # 或先 dcg.prepare(schema, {...})
 
-索引只存**行引用**，不复制行；列不建索引，探测拿到行后按行形态取列。
+索引只存 Table 内部冻结快照的行引用；输入内置容器在构造时复制并冻结，列不建索引，探测拿到行后按行形态取列。
 
 行形态（``Table`` 直接接受三种输入）
 --------------------------------
@@ -42,6 +42,8 @@ rows=[3,4]」）**不猜**：一律按第 3 条报错，文案给出 ``[["a","b"
 列数不符**不静默补** ``None``：静默补齐会让后续 join 结果错得无声无息，直接报错。
 """
 from bisect import bisect_right
+from types import MappingProxyType
+from threading import Condition, RLock
 
 from .runtime import UNDEF as _U
 from .runtime import _av as _av
@@ -49,6 +51,8 @@ from .runtime import _ct as _ct
 from .runtime import _mn as _mn
 from .runtime import _mx as _mx
 from .runtime import _sm as _sm
+from .value_shapes import _FrozenList
+from .value_shapes import freeze_value as _freeze_value
 
 __all__ = ["Table", "Index", "RangeIndex", "prepare", "bind"]
 
@@ -116,7 +120,7 @@ def _mk_getter(key, pos=None):
     def get(row):
         v = row
         for p in parts:
-            if type(v) is not dict:
+            if not isinstance(v, (dict, MappingProxyType)):
                 return None
             v = v.get(p)
             if v is None:
@@ -197,6 +201,10 @@ class Index:
             k = get(row)
             if k is None:            # NULL 永不匹配
                 continue
+            if isinstance(k, _FrozenList):
+                # A source list key remains unhashable under the immutable
+                # snapshot representation, just as it was before freezing.
+                continue
             if loose:
                 k = str(k)
                 d = self.b_loose
@@ -230,6 +238,12 @@ class Index:
                 # strategy='first'：保留首条
             else:
                 d[k] = row
+        for name in ("b_int", "b_str", "b_float", "b_bool", "b_other",
+                     "b_loose"):
+            bucket = getattr(self, name)
+            frozen = {key: (_FrozenList(value) if isinstance(value, list)
+                            else value) for key, value in bucket.items()}
+            setattr(self, name, MappingProxyType(frozen))
 
     # -- 探测 -------------------------------------------------------------
     def _probe(self, k):
@@ -264,8 +278,7 @@ class Index:
     def g(self, k):
         """``one`` / ``first``：返回行或 ``None``。
 
-        返回的是**表内行对象本身**（不是副本）——热路径不复制。调用方只读；
-        要能安全改写请用 ``gr``（整行副本）或 ``gv``（单列值）。
+        返回的是 Table 内部冻结快照的行对象；其内置容器不可改写。
         """
         k = self._probe(k)
         return self.bucket(k).get(k)
@@ -273,11 +286,11 @@ class Index:
     def a(self, k):
         """``all``：返回行列表；未命中返回 ``()``（只读，不共享可写容器）。
 
-        命中时返回的是**索引内部列表本体**（``all`` 桶里就是它），不得原地修改；
-        要副本请用 ``gar``。
+        命中时返回不可变序列，行元素也来自 Table 的冻结快照。
         """
         k = self._probe(k)
-        return self.bucket(k).get(k, _EMPTY)
+        rows = self.bucket(k).get(k, _EMPTY)
+        return _FrozenList(rows) if rows is not _EMPTY else _EMPTY
 
     # -- 生成代码入口（`$lookup` 编译到这些方法，见 codegen.lookup）---------
     def gv(self, k, col):
@@ -335,9 +348,8 @@ class Index:
     def q(self, k, left, pred, col):
         """谓词：首个命中的行（取列或整行副本；未命中列值 ``None``、整行 ``undefined``）。
 
-        谓词拿到的是**行本身**（不是副本），与 ``g`` 同口径；生成码里的谓词按
-        ``_r['列名']`` 取值，所以 CSV 形状的行必须先按标题配成 dict 再交给谓词，
-        否则 ``_r['x']`` 会 ``TypeError``。整行/取列出口再走一次配置即可。
+        谓词拿到的是冻结行（dict 形态）或按列名构造的行 dict；生成码里的谓词按
+        ``_r['列名']`` 取值，所以 CSV 形状的行先按标题配成 dict 再交给谓词。
         """
         cols = self.columns
         if cols is None:          # dict 行：谓词拿行本身、出口 dict(r)/r.get——HEAD 口径
@@ -355,8 +367,7 @@ class Index:
     def qa(self, k, left, pred, col):
         """谓词 + 全量：所有命中的列值（跳过 ``None``）或行副本。
 
-        同 ``q``：dict 行把**行本身**交给谓词（旧口径，不复制），CSV 形状的数组行
-        先按标题配成 dict 再交——生成码里的谓词是按 ``_r['列名']`` 取值写的。
+        同 ``q``：dict 行把冻结行交给谓词，CSV 形状的行先按标题配成 dict 再交。
         """
         out = []
         cols = self.columns
@@ -627,9 +638,9 @@ class RangeIndex:
             h = get_hi(row)
             pairs.append((lo, _INF if h is None else h, row))
         pairs.sort(key=lambda p: p[0])
-        self._los = [p[0] for p in pairs]
-        self._his = [p[1] for p in pairs]
-        self._rows = [p[2] for p in pairs]
+        self._los = tuple(p[0] for p in pairs)
+        self._his = tuple(p[1] for p in pairs)
+        self._rows = tuple(p[2] for p in pairs)
 
     def pick(self, x):
         """第一个命中的行；区间可重叠时从后往前扫。"""
@@ -790,8 +801,8 @@ def _table_shape(seq):
     4. 其余类型 → 报错。
 
     ``columns is None`` 表示 dict 行（旧口径，取列用 ``row.get``）；否则是列标题
-    元组，``pos`` 是「列名 → 下标」。``rows`` 只复制**外层容器**，行对象本身
-    原样保留（``t.rows[0] is 传入的那行``）。
+    元组，``pos`` 是「列名 → 下标」。Table 构造时会复制并冻结内置容器；自定义
+    对象保留引用。
     """
     first = seq[0] if seq else None
     if not seq:
@@ -812,6 +823,11 @@ def _table_shape(seq):
         % (first, type(first).__name__))
 
 
+def _freeze_rows(rows):
+    """Build an isolated immutable outer snapshot of table rows."""
+    return _FrozenList(_freeze_value(row) for row in rows)
+
+
 class Table:
     """一份行数据 + 若干索引。``index()`` 按 ``(key, mode, strategy)`` 幂等去重。
 
@@ -824,15 +840,72 @@ class Table:
         if isinstance(rows, Table):
             self.columns = rows.columns
             self._pos = rows._pos
-            self.rows = None if rows.rows is None else list(rows.rows)
+            self._rows = None if rows.rows is None else rows.rows
         else:
             if not isinstance(rows, (list, tuple)):
                 rows = list(rows)
-            self.columns, self.rows, self._pos = _table_shape(rows)
+            self.columns, shaped_rows, self._pos = _table_shape(rows)
+            self._rows = _freeze_rows(shaped_rows)
         self.keep_rows = bool(keep_rows)
         self._indexes = {}
+        # The state lock protects cache publication and the rows lifecycle only.
+        # Expensive per-index scans run under a cache-key lock, never this lock.
+        self._lock = RLock()
+        self._state_changed = Condition(self._lock)
+        self._build_locks = {}
+        self._active_builds = 0
+        self._release_requested = False
+        self._released = False
+
+    @property
+    def rows(self):
+        """Read-only row snapshot; ``release`` may replace it with ``None``."""
+        return self._rows
 
     # -- 建索引 -----------------------------------------------------------
+    def _index_for(self, ck, build):
+        """Return a cached index, coordinating only this cache key's build.
+
+        A reservation is counted while holding ``_lock`` before waiting for the
+        per-key lock. Once release starts, existing reservations may finish;
+        new cache misses fail. This keeps ``rows`` alive for every in-flight
+        constructor while allowing unrelated keys to scan concurrently.
+        """
+        with self._lock:
+            cached = self._indexes.get(ck)
+            if cached is not None:
+                return cached
+            if self._release_requested or self._rows is None:
+                raise RuntimeError("Table 行数据已释放，不能再构建索引")
+            entry = self._build_locks.get(ck)
+            if entry is None:
+                entry = self._build_locks[ck] = {"lock": RLock(), "users": 0}
+            # Count both the builder and waiters before they can block on the
+            # per-key lock. This prevents an exiting caller from evicting an
+            # entry that another caller has already reserved.
+            entry["users"] += 1
+            self._active_builds += 1
+
+        try:
+            with entry["lock"]:
+                with self._lock:
+                    cached = self._indexes.get(ck)
+                    if cached is not None:
+                        return cached
+                    # release waits for this reservation, so rows remain present.
+                index = build()
+                with self._lock:
+                    self._indexes[ck] = index
+                    return index
+        finally:
+            with self._state_changed:
+                entry["users"] -= 1
+                if entry["users"] == 0 and self._build_locks.get(ck) is entry:
+                    del self._build_locks[ck]
+                self._active_builds -= 1
+                if self._active_builds == 0:
+                    self._state_changed.notify_all()
+
     def index(self, key, mode="strict", strategy="one"):
         if mode not in ("strict", "loose"):
             raise ValueError("mode 必须是 'strict' 或 'loose'，得到 %r" % (mode,))
@@ -840,14 +913,8 @@ class Table:
             raise ValueError(
                 "strategy 必须是 'one' / 'first' / 'all'，得到 %r" % (strategy,))
         ck = ("hash", _key_id(key), mode, strategy, None)
-        idx = self._indexes.get(ck)
-        if idx is None:
-            # 行形态在构造期就定了：dict 行直接选无形态判定的子类，取值方法体
-            # 与 HEAD 逐字相同；CSV 行仍用 Index（按 _pos 取列）。
-            cls = Index if self.columns is not None else _IndexDict
-            idx = cls(self, key, mode, strategy)
-            self._indexes[ck] = idx
-        return idx
+        cls = Index if self.columns is not None else _IndexDict
+        return self._index_for(ck, lambda: cls(self, key, mode, strategy))
 
     def range(self, key, hi, mode="strict", strategy="one"):
         """区间索引（按 ``(key, hi, mode, strategy)`` 幂等）。
@@ -857,49 +924,78 @@ class Table:
         规格必须原样记住，否则 ``bind`` 永远匹配不上。
         """
         if hi is None:
-            # 上界必须是列名（列可以是多段路径或列名序列），None 不是列名：
-            # 早报错，别到 RangeIndex.__init__ 里去炸 None.startswith()。
             raise ValueError(
                 "range() 的 hi 必须是上界列名（列名、路径或列名序列），得到 None；"
                 "上界无界的行请在数据里写 null，别把 hi 传成 None")
         ck = ("range", _key_id(key), mode, strategy, hi)
-        idx = self._indexes.get(ck)
-        if idx is None:
-            # 同 Table.index：dict 行选无形态判定的子类（pv/pr/pva/pra 逐字 HEAD）。
-            cls = RangeIndex if self.columns is not None else _RangeIndexDict
-            idx = cls(self, key, hi, mode, strategy)
-            self._indexes[ck] = idx
-        return idx
+        cls = RangeIndex if self.columns is not None else _RangeIndexDict
+        return self._index_for(ck, lambda: cls(self, key, hi, mode, strategy))
 
     def find(self, kind, key, mode, strategy, hi):
-        """按规格找已有索引（``bind`` 用）；没有返回 ``None``。
-
-        区间索引的 ``mode`` / ``strategy`` 不参与运行期语义（``RangeIndex`` 恒按
-        「严格 + 单条」工作，``all`` 形态由生成码选 ``pva`` / ``pra``），所以
-        区间规格先按精确键找，找不到再按 ``(key, hi)`` 兜底——手工
-        ``t.range(key, hi)`` 建的索引因此也能被 ``bind`` 认出来。
-        """
-        ck = (kind, _key_id(key), mode, strategy, hi)
-        idx = self._indexes.get(ck)
-        if idx is None and kind == "range":
-            kid = _key_id(key)
-            for (kind2, k2, _m, _s, h2), v in self._indexes.items():
-                if kind2 == "range" and k2 == kid and h2 == hi:
-                    return v
-        return idx
+        """按规格找已有索引（``bind`` 用）；没有返回 ``None``。"""
+        with self._lock:
+            ck = (kind, _key_id(key), mode, strategy, hi)
+            idx = self._indexes.get(ck)
+            if idx is not None or kind != "range":
+                return idx
+            # The cache is only mutated under this lock; take a short snapshot so
+            # fallback matching does not hold the lifecycle lock while scanning.
+            indexes = tuple(self._indexes.items())
+        kid = _key_id(key)
+        for (kind2, k2, _m, _s, h2), value in indexes:
+            if kind2 == "range" and k2 == kid and h2 == hi:
+                return value
+        return None
 
     def release(self):
-        """释放行数据（``keep_rows=False`` 的 Table 在索引建齐后调用）。"""
-        if self.keep_rows:
-            raise RuntimeError("keep_rows=True 的 Table 不允许释放行数据")
-        self.rows = None
+        """释放行数据；等待已登记的索引构建完成后禁止新的 miss。"""
+        with self._state_changed:
+            if self.keep_rows:
+                raise RuntimeError("keep_rows=True 的 Table 不允许释放行数据")
+            if self._released:
+                return
+            self._release_requested = True
+            while self._active_builds:
+                self._state_changed.wait()
+            self._rows = None
+            self._released = True
+            self._state_changed.notify_all()
 
     def __len__(self):
-        return 0 if self.rows is None else len(self.rows)
+        with self._lock:
+            return 0 if self._rows is None else len(self._rows)
 
     def __repr__(self):
-        return "<dcg.Table rows=%r indexes=%d>" % (
-            0 if self.rows is None else len(self.rows), len(self._indexes))
+        with self._lock:
+            return "<dcg.Table rows=%r indexes=%d>" % (
+                0 if self._rows is None else len(self._rows), len(self._indexes))
+
+
+class _BoundTable(Table):
+    """A per-prepare/bind view of a table with schema-local index slots."""
+
+    def __init__(self, table):
+        self._table = table
+        self._slots = {}
+
+    def __getattribute__(self, name):
+        if name in ("_table", "_slots", "__class__") or name.startswith("__"):
+            return object.__getattribute__(self, name)
+        if name.startswith("s") and name[1:].isdigit():
+            slots = object.__getattribute__(self, "_slots")
+            try:
+                return slots[name]
+            except KeyError:
+                raise AttributeError(name)
+        return getattr(object.__getattribute__(self, "_table"), name)
+
+    def __setattr__(self, name, value):
+        if name in ("_table", "_slots"):
+            object.__setattr__(self, name, value)
+        elif name.startswith("s") and name[1:].isdigit():
+            self._slots[name] = value
+        else:
+            setattr(self._table, name, value)
 
 
 def _as_table(v):
@@ -921,7 +1017,8 @@ def prepare(specs, tables, release=True):
 
     ``specs`` 是有序的规格列表（顺序即槽位号），每项
     ``(kind, key, mode, strategy, hi)``。``tables`` 的值可以是 ``Table`` 或裸行列表
-    （裸列表会被包成 ``Table``，此时忽略其 ``keep_rows``）。
+    （裸列表会被包成 ``Table``，此时忽略其 ``keep_rows``）。返回值中的绑定视图
+    始终按本次调用隔离，槽位不会写回原始 ``Table``。
     """
     bound = {}
     for i, spec in enumerate(specs):
@@ -938,8 +1035,10 @@ def prepare(specs, tables, release=True):
             idx = table.range(key, hi, mode, strategy)
         else:
             idx = table.index(key, mode, strategy)
-        setattr(table, "s%d" % i, idx)
-        bound[name] = table
+        view = bound.get(name)
+        if view is None:
+            view = bound[name] = _BoundTable(table)
+        setattr(view, "s%d" % i, idx)
     if release:
         for t in bound.values():
             if not t.keep_rows and t.rows is not None:
@@ -982,13 +1081,16 @@ def bind(specs, tables):
                 % (name, type(table).__name__))
         idx = table.find(kind, key, mode, strategy, hi)
         if idx is None:
-            have = sorted(
-                "%s/%s/%s" % (s[1], s[2], s[3]) for s in
-                (v.spec() for v in table._indexes.values()))
+            with table._lock:
+                index_specs = tuple(v.spec() for v in table._indexes.values())
+            have = sorted("%s/%s/%s" % (s[1], s[2], s[3])
+                          for s in index_specs)
             raise ValueError(
                 "表 %r 缺少索引 %s；现有：%s" % (
                     name, "%s/%s/%s" % (key, mode, strategy),
                     ", ".join(have) or "无"))
-        setattr(table, "s%d" % i, idx)
-        bound[name] = table
+        view = bound.get(name)
+        if view is None:
+            view = bound[name] = _BoundTable(table)
+        setattr(view, "s%d" % i, idx)
     return bound

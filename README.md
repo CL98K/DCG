@@ -12,6 +12,8 @@
 - 冻结契约：[DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>)（schema 规格、表达式语义、公开 API、能力边界、错误信息格式）
 - 设计与取舍：[DCG 整体设计方案与架构文档.md](<DCG 整体设计方案与架构文档.md>)（整体设计方案、架构、关键决策与能力边界）
 - JSONata 语法：[JSONata 语法.md](<JSONata 语法.md>)（分类手册 + 65 个函数 + 268 条可执行语料）
+- 表连接设计：[DCG Join 能力设计.md](<DCG Join 能力设计.md>)（`$lookup`、索引、谓词、semi/anti、fanout 与已知缺口）
+- 验收报告：[验收报告.md](<验收报告.md>)（测试、性能与 Join 基准证据；数字以报告注明的 CI 跑次为准）
 - 验收与证据：[evidence/](evidence/)（`accept.py` 17 项门禁 + 冻结的 JSON/TXT；其中 Cython 端到端门禁在没有 C 编译器、或装了 C 编译器但没装 Cython 包时 SKIP，不阻塞；CI 属后者）
 
 ---
@@ -1193,7 +1195,7 @@ print(out)
 
 * 两种形状：dict 行 `[{"id": 1, ...}, ...]`（旧口径），或 CSV 形状 `[[列标题...], [[行...], ...]]`（外层恰好两个元素）。判别按固定顺序、**不猜**：空序列 / 首元素是 dict → dict 形态；首元素是数组 → 只按 CSV 读；其余类型报错。
 * 列名 → 下标：CSV 形状下取列是「列名查下标再 `row[i]`」。取一个不在列标题里的列名等同**缺列**，得 `None`——与 dict 行 `row.get` 同口径，也与上面的未命中口径一致。
-* 不复制行：只复制外层容器，行对象原样保留（`Table(...).rows[0] is 你传入的那行`），索引里存的也是行引用。右表一百万行时这会省掉一整份 dict 的内存。
+* Table 构造时建立独立只读快照：内置 `dict` 递归转为只读映射，`list` 转为不可变序列，`set` 转为 `frozenset`；索引和 `Table.rows` 共享这份冻结快照。调用方之后修改原始输入不会改变 Table，也不能通过 `Table.rows` 或索引返回的行改写表数据。自定义对象按用户确认保留引用，其对象内部仍可能变化，因此需要自行保持稳定。
 * 别把数据行摊平：`[["id","name"], [1,"a"], [2,"b"]]` 是错的（外层 3 个元素），会 `ValueError` 并给出正确写法；列数不符同样报错而不是静默补 `null`。完整规则与全部错误文案见 [DCG Join 能力设计.md](<DCG Join 能力设计.md>) §3.5。
 
 ### 5.2 产物长什么样
@@ -1259,7 +1261,7 @@ def run(_d,tables=None):
 
 ```python
 specs = dcg.specs_of(schema)                    # 建索引的规格（编译期就能算出来）
-tables = dcg.prepare(specs, {"customers": customers})   # 建索引 + 绑槽位，返回 {表名: Table}
+tables = dcg.prepare(specs, {"customers": customers})   # 建索引 + 绑槽位，返回 schema-local 视图
 print(tables["customers"].s0.gv(1, "region"))           # 'N'
 ```
 
@@ -1267,7 +1269,7 @@ print(tables["customers"].s0.gv(1, "region"))           # 'N'
 
 ### 5.7 性能
 
-独立基准 `evidence/join_bench.py` 覆盖右表 1 000 / 10 000 / 1 000 000 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。左表 50 000 行、Python 3.12.16、run `47089325232`（head `43a3a9e`，产物标记 2.4.0，`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
+独立基准 `evidence/join_bench.py` 覆盖右表 1 000 / 10 000 / 1 000 000 行 × 简单/复杂两类查询，由 GitHub Actions 的 `join-bench` job 跑出。下表是仓库保留的历史 CI 跑次（左表 50 000 行、Python 3.12.16、run `47089325232`，产物标记 2.4.0，`workflow_dispatch` + `full=true`，每项 3 次采样取中位数、采样段关 GC），**不是 2.6.3 的新鲜读数**；本树未携带该 artifact，若要宣称当前版本性能请按 §5.6 口径重新跑 CI。走 `dcg.generate` + `run(data, tables=...)` 的端到端中位数：
 
 | 右表行数 | 简单（`simple_n1`） | 复杂（`chain2` / `composite_key` / `range_pred` / `agg1n`） |
 |---|---|---|
@@ -1331,8 +1333,8 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 | `Unsupported` | 拒编译异常，`str()` 形如 `第 12 列: $sum 不可逐行编译（…）` |
 | `Registry` | `fn(name, callable)` / `get(name)`，名字必须形如 `$myfn`；另有 `unregister` / `qualname` / `names` / `in` / `[]` / `len()`，共 8 个成员，完整说明见 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) 的 `Registry` 一节 |
 | `Table(rows, keep_rows=True)` | 表连接右表的运行期对象：`.index(key, mode='strict', strategy='one')` / `.range(key, hi, mode='strict', strategy='one')`（`hi` 必填，上界开放传 `None`）/ `.release()`；一般不用直接调，见 [§5](#5-表连接lookup) |
-| `prepare(specs, tables, release=True)` | 按 `specs_of()` 的规格一次建好索引并把槽位 `s0/s1/…` 挂到 `Table` 上，返回 `{表名: Table}` |
-| `bind(specs, tables)` | 只校验 + 绑表，不建索引（索引已建好时用） |
+| `prepare(specs, tables, release=True)` | 按 `specs_of()` 的规格一次建好索引并返回按本次 schema 隔离的绑定视图；`s0/s1/…` 只存在于返回视图，不写回原始 `Table`。同一个 `Table` 可被并发用于多个 schema；视图槽位互不覆盖 |
+| `bind(specs, tables)` | 只校验 + 绑表，不建索引（索引已建好时用）；返回的 schema-local 视图同样不写回原始 `Table` |
 | `specs_of(schema, *, registry=None)` | schema 需要建索引的右表规格列表（按 `$lookup` 出现顺序，下标即槽位号） |
 
 **返回值是生成器内部形态（路径段 tuple / 钩子二元组），不得回喂 `generate()` / `build()`；生成时请直接传原始 schema。详见接口文档 §2.4。**
@@ -1407,6 +1409,14 @@ python -m dcg.build schema.json -o out --inline-all    # CLI
 | `$string` 实参可证为整数 | `str(x)` | 同左 |
 | `$trim` | helper `_tm` | 同左——`_WS_RE` 不在 `runtime.__all__`，且 `" ".join(s.split())` 与 `_tm` 不等价（`'　a　b'` 这类全角空白），所以永不内联 |
 | `$map` / `$filter` / `$reduce` / `$each` / `$sift` / `$sort`（带比较器）等高阶 | 回调 / helper | 不变（推导式优化与开关正交） |
+
+**两个开关彼此正交**：`inline_all` 只切换 debug/release 产物形态（并在
+release 中信任声明类型），`inline_optional` 只决定 optional 的 undefined 守卫
+发成 `is _U` 还是 `is_u(...)`。因此 `generate(..., inline_all=True,
+inline_optional=False)` 仍是无 `_g` 的 release 产物，但保留 `is_u(...)` 守卫；
+`inline_all` 不会偷偷改写 caller 传入的 `inline_optional`。`build()` 和 CLI
+目前只暴露 `inline_all`（CLI 只有 `--inline-all`），不能通过它们单独切换
+`inline_optional`；需要该守卫选择时请直接调用 `generate()`。
 
 **前置条件（必须说清楚）**：release 形态信任 schema 里声明的 `type`，**包括 optional 字段的声明**。声明 `type:"int64"` 的列里真的出现 `"abc"` 时，裸内建会抛 Python 原生异常（`math.floor("abc")` → `TypeError`）；声明 `type:"str"` 的 optional 字段为空时，`s.upper()` 抛 `AttributeError`。而 helper 形态在这两种情况下都返回 `undefined`。也就是说**默认形态永远安全，`inline_all=True` 要求数据守约**。要严格守住 undefined 语义，就别开这个开关；把可能违约的字段声明成 `any` 可以救回一部分（`any` 照旧走 helper），但声明 `optional` 不再能当挡箭牌。
 
@@ -2026,4 +2036,3 @@ run([{"sku": "A", "qty": 2}, {"sku": "B", "qty": 0}])
 **③ 位置行 + 列的 `aggregate` + `input.source`**
 
 完整例子见 [examples/readme_complex.py](examples/readme_complex.py)（`flights` 与 `stats` 的对照）。
-

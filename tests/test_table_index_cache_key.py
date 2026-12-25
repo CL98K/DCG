@@ -142,15 +142,15 @@ def test_prepare_builds_hash_and_range_indexes_for_the_same_key():
         {"table": "r", "key": "id", "kind": "hash", "mode": "strict", "strategy": "one"},
         {"table": "r", "key": "id", "kind": "range", "hi": "ih", "mode": "strict", "strategy": "one"},
     ]
-    prepare(specs, {"r": t}, release=False)
+    bound = prepare(specs, {"r": t}, release=False)
 
-    assert isinstance(t.s0, Index) and not isinstance(t.s0, RangeIndex)
-    assert isinstance(t.s1, RangeIndex)
-    assert t.s0 is not t.s1
-    assert t.s0.spec() == ("hash", "id", "strict", "one", None)
-    assert t.s1.spec() == ("range", "id", "strict", "one", "ih")
-    assert t.s0.gv(2, "rate") == 0.08
-    assert t.s1.pv(3, "rate") == 0.11
+    assert isinstance(bound["r"].s0, Index) and not isinstance(bound["r"].s0, RangeIndex)
+    assert isinstance(bound["r"].s1, RangeIndex)
+    assert bound["r"].s0 is not bound["r"].s1
+    assert bound["r"].s0.spec() == ("hash", "id", "strict", "one", None)
+    assert bound["r"].s1.spec() == ("range", "id", "strict", "one", "ih")
+    assert bound["r"].s0.gv(2, "rate") == 0.08
+    assert bound["r"].s1.pv(3, "rate") == 0.11
 
 
 def test_prepare_range_spec_without_hi_raises_clearly():
@@ -166,12 +166,12 @@ def test_prepare_range_spec_without_hi_raises_clearly():
 def test_bind_still_matches_a_hand_built_range_index():
     t = _ladder()
     hand = t.range(key="lo", hi="hi")
-    bind([{"table": "ladder", "key": "lo", "kind": "range", "hi": "hi",
-           "mode": "strict", "strategy": "first"}], {"ladder": t})
+    bound = bind([{"table": "ladder", "key": "lo", "kind": "range", "hi": "hi",
+                   "mode": "strict", "strategy": "first"}], {"ladder": t})
 
-    assert t.s0 is hand
-    assert t.s0.pv(30, "rate") == 0.05
-    assert t.s0.pv(120, "rate") == 0.08
+    assert bound["ladder"].s0 is hand
+    assert bound["ladder"].s0.pv(30, "rate") == 0.05
+    assert bound["ladder"].s0.pv(120, "rate") == 0.08
 
 
 # --------------------------------------------------------------------------
@@ -191,3 +191,40 @@ def test_csv_shape_keeps_hash_and_range_indexes_apart():
     assert r.pv(2, "rate") == 0.08
     assert t.find("range", "id", "strict", "one", "ih") is r
     assert t.find("hash", "id", "strict", "one", None) is h
+
+
+def test_prepare_bind_slots_are_isolated_per_schema_binding():
+    t = Table([
+        {"id": 1, "rate": "first"},
+        {"id": 2, "rate": "second"},
+    ])
+    first_specs = [{"table": "r", "key": "id"}]
+    second_specs = [{"table": "r", "key": "rate", "mode": "loose"}]
+
+    first = prepare(first_specs, {"r": t}, release=False)
+    second = prepare(second_specs, {"r": t}, release=False)
+
+    # A second schema using the same Table must not change first's s0 slot.
+    assert isinstance(first["r"], Table)
+    assert first["r"].s0 is t.index("id")
+    assert second["r"].s0 is t.index("rate", mode="loose")
+    assert first["r"].s0.g(2)["rate"] == "second"
+    assert second["r"].s0.g("first")["id"] == 1
+
+    # bind() must likewise keep its slots distinct from prior prepare/bind calls.
+    third_specs = [{"table": "r", "key": "id", "strategy": "first"}]
+    t.index("id", strategy="first")
+    third = bind(third_specs, {"r": t})
+    assert first["r"].s0 is t.index("id")
+    assert third["r"].s0 is t.index("id", strategy="first")
+
+
+def test_prepare_never_writes_slots_to_shared_table():
+    t = Table([{"id": 1}, {"id": 2}])
+    prepared = prepare(
+        [{"table": "r", "key": "id"}], {"r": t}, release=False)
+
+    assert prepared["r"].s0 is t.index("id")
+    # The isolated binding is usable without mutating the compatibility slots
+    # on the shared Table instance.
+    assert not hasattr(t, "s0")

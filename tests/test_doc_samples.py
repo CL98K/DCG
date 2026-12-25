@@ -31,6 +31,7 @@ for _p in (str(ROOT), str(_TESTS)):
 import ast  # noqa: E402
 
 import dcg.codegen as codegen  # noqa: E402
+import dcg.runtime as runtime  # noqa: E402
 from jx_corpus import observe  # noqa: E402
 
 DOC_PATH = ROOT / "JSONata 语法.md"
@@ -100,11 +101,48 @@ def test_every_row_uses_call_syntax():
     assert not bad, "§16.5 里有不是调用形态的样例：%s" % [r[0] for r in bad]
 
 
+class _FixedClock:
+    """确定性时钟，覆盖 `$now` / `$millis` 的运行时注入点。"""
+
+    def now_ms(self):
+        return 1_700_000_000_000
+
+
+class _FixedRandom:
+    """确定性随机源，覆盖 `$random` / `$shuffle` 的运行时注入点。"""
+
+    def random(self):
+        return 0.25
+
+    def shuffle(self, xs):
+        return list(reversed(xs))
+
+
 @pytest.mark.parametrize("fn,expr,row_lit,got", ROWS, ids=[r[0] for r in ROWS])
-def test_sample_result_matches_engine(fn, expr, row_lit, got):
+def test_sample_result_matches_engine(fn, expr, row_lit, got, monkeypatch):
     """表里的「实测结果」必须能被当前引擎逐值复现。"""
     if fn in NONDET:
-        pytest.skip("%s 是非确定函数，语料里用确定性断言覆盖" % fn)
+        # 这些 helper 读取 `dcg.runtime.CLOCK` / `RANDOM` 的可替换全局；固定
+        # 它们后再跑同一条文档表达式，验证的是语义而不是某次偶然输出。
+        monkeypatch.setattr(runtime, "CLOCK", _FixedClock())
+        monkeypatch.setattr(runtime, "RANDOM", _FixedRandom())
+        row = {} if row_lit == "—" else ast.literal_eval(row_lit)
+        obs = observe({"expr": expr, "row": row, "expect": None,
+                       "tables": TABLES.get(fn)})
+        assert obs.kind == "value", (
+            "%s 的样例 `%s` 在固定输入下报 %s：%s" %
+            (fn, expr, obs.kind, getattr(obs, "exc", "")))
+        if fn == "$millis":
+            assert obs.value == 1_700_000_000_000
+        elif fn == "$now":
+            assert obs.value == "2023-11-14T22:13:20.000Z"
+        elif fn == "$random":
+            assert obs.value == 0.25
+            assert 0 <= obs.value < 1
+        else:  # `$shuffle`
+            assert obs.value == [3, 2, 1]
+            assert sorted(obs.value) == sorted(row["xs"])
+        return
     row = {} if row_lit == "—" else ast.literal_eval(row_lit)
     obs = observe({"expr": expr, "row": row, "expect": None,
                    "tables": TABLES.get(fn)})

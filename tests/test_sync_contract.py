@@ -61,11 +61,6 @@ _ALWAYS_SKIPPED = (
     "test_fragment_matches_callable[_rn]",
     "tests/test_codegen_snapshot.py::TestHelperBehaviourParity::"
     "test_fragment_matches_callable[_sh]",
-    # `tests/test_doc_samples.py` 的 4 条非确定函数样例（同上）
-    "tests/test_doc_samples.py::test_sample_result_matches_engine[$now]",
-    "tests/test_doc_samples.py::test_sample_result_matches_engine[$millis]",
-    "tests/test_doc_samples.py::test_sample_result_matches_engine[$random]",
-    "tests/test_doc_samples.py::test_sample_result_matches_engine[$shuffle]",
 )
 
 #: 没装 `jsonata` 时（CI 不装 `[dev]` extra）官方实现交叉核对那一条跳过。

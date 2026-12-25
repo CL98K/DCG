@@ -34,9 +34,9 @@ schema 只描述「一行输入 → 一行输出」，输入里没有第二张�
 - 连接结果的列冲突自动改名（不做静默覆盖）。
 - `manifest` 的 `tables` / `lookups` 字段（§8）。
 - 区间谓词 + 策略 `all` 的 `bisect` 优化：该组合强制退回逐行扫描（§4.5）。
-- 非 `dict` 右表行的友好报错：现在直接抛 `AttributeError`（§7）。
+- （已完成）非 `dict` 右表行的友好报错：`Table` 构造期按行形态拒绝并给出可操作的 `TypeError` / `ValueError`（§7）。
 
-其中三条是已知缺口（v0.2 承诺过、尚未实现，修复属后续版本，不需 RFC 变更）：谓词返回非布尔不报错（按真值判断，见 §4.5）、`manifest` 缺 `tables` / `lookups`（见 §8）、非 `dict` 右表行报 `AttributeError`（见 §7）。
+其中仍有两条已知缺口（v0.2 承诺过、尚未实现，修复属后续版本，不需 RFC 变更）：谓词返回非布尔不报错（按真值判断，见 §4.5）、`manifest` 缺 `tables` / `lookups`（见 §8）。第三条「非 `dict` 右表行报 `AttributeError`」已被 2.3.0 的 CSV 形状与构造期校验取代，不再是现状。
 
 ---
 
@@ -122,13 +122,14 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 | `Table.range` | `range(key, hi, mode="strict", strategy="one") -> RangeIndex` | 按 `lo` 排序 + `bisect` 的区间索引；`mode` / `strategy` 只用于规格匹配 |
 | `Table.find` | `find(kind, key, mode, strategy, hi)` | 按规格找已有索引，没有返回 `None`（`bind` 用）；区间索引额外按 `(key, hi)` 兜底匹配 |
 | `Table.release` | `release()` | 释放行数据；仅 `keep_rows=False` 的 `Table` 允许 |
-| `prepare` | `prepare(specs, tables, release=True)` | 按规格建齐索引，绑到 `s0`、`s1`…，返回 `{名: Table}` |
-| `bind` | `bind(specs, tables)` | 只做规格匹配与槽位绑定；缺索引直接报错 |
+| `prepare` | `prepare(specs, tables, release=True)` | 按规格建齐索引，返回本次调用隔离的绑定视图；`s0`、`s1`… 只写入返回视图，不创建/覆盖/删除原始 `Table` 上的同名属性 |
+| `bind` | `bind(specs, tables)` | 只做规格匹配与槽位绑定；缺索引直接报错；返回 schema-local 视图，不写回原始 `Table` |
 | `specs_of` | `specs_of(schema) -> list[dict]` | schema 需要的索引规格，顺序 = `$lookup` 首次出现顺序 |
 
 - 规格项：`{"table", "key", "mode", "strategy", "kind", "hi"}`，`kind` 为 `"hash"` / `"range"`。`_spec_parts` 保留了元组分支，但元组没有表名，`prepare` 会报 `规格缺少表名`——实际只接受 dict 形态。
-- 槽位命名：`prepare` / `bind` 把索引挂成 `Table` 的属性 `s0`、`s1`…（顺序即规格顺序）；生成码里对应局部名 `_i0`、`_i1`…。
-- 索引只存行引用，不复制行；列不建索引，探测拿到行之后 `row.get(col)`。`Index.g` / `Index.a` / `Index.gv` 返回的是行对象或索引内部列表本体（热路径不复制，只读）；需要能安全改写的副本请用 `gr` / `gar`。
+- 槽位命名：`prepare` / `bind` 返回的 schema-local 视图按规格顺序提供 `s0`、`s1`…；原始 `Table` 不再承载 schema 槽位，生成码通过返回视图读取 `_i0`、`_i1`…；多个调用之间不会发生 last-writer-wins 槽位串扰。
+- 并发契约：`Table.index()` / `Table.range()` 对同一规格是线程安全且幂等的；不同规格可以并行构建，同规格只发布一个完整索引对象。`Table.release()` 等待已登记的构建结束，再清理行数据；释放后已有索引仍可查询，但再次建索引会抛出“行数据已释放”。`prepare()` / `bind()` 返回 schema-local 绑定视图，不写回原始 `Table` 的槽位。
+- 行数据契约：构造 `Table` 时建立独立快照。内置 `dict` 递归冻结为只读映射，`list` 为不可变序列，`set` 为 `frozenset`，`tuple` 递归冻结；外部之后修改原输入不会改变 `Table`。索引和 `Table.rows` 共享该快照，`Index.g` / `Index.a` / `Index.gv` 不暴露可写的内置容器。自定义对象保留原引用，其内部状态仍可能变化，调用方应自行保持稳定。需要可修改整行结果时使用 `gr` / `gar` 副本。
 - `keep_rows=False` + `release()` 支持「建完索引就丢掉行」。`prepare(release=True)` 对这类 `Table` 自动释放；`_tm` 不释放。行数据释放后再建索引（`index()` 或 `range()`）会抛 `RuntimeError: Table 的行数据已释放（keep_rows=False），无法再建索引`——不能静默建成空索引。
 - `Index.agg(col, kind)`：整桶预聚合，`kind ∈ sum / count / max / min / avg`，按 `(col, kind)` 缓存在 `Index._agg`，只对 `strategy='all'` 有意义；返回 `{键: 值}`。空桶 `sum` / `count` 记 `0`，其余记 `None`（§4.3）。未知 `kind` 抛 `ValueError`（不再静默当成 `avg`）。
 - `Index.aggs(k, col, kind)`：单键预聚合，`(col, kind)` 二级缓存 + 探测后的键为一级键；未命中桶时按同上口径返回。它刻意复用运行时扫描函数 `_sm` / `_ct` / `_mx` / `_mn` / `_av`，保证与 `$sum(数组)` 一类走扫描的结果逐值同口径（布尔、`null`、非数值元素、空桶都对齐）。生成码在可证等价的形态上直接发它（§4.3）。
@@ -151,7 +152,7 @@ from dcg.table import Index, RangeIndex, _tm        # 按需直接取
 - 歧义形态 `[[1, 2], [3, 4]]`（「两行两列的无名列数据」还是「标题 `[1, 2]` + 数据 `[3, 4]`」）**不猜**：落在第 3 条，报错并给出 `[["a","b"], [[1,2],[3,4]]]`。没有列名的数据请改用 dict 行。
 - 列数不符**不静默补** `None`：静默补齐会让 join 结果错得无声无息（文案原话「不静默补 null——那会让 join 结果错得无声无息；请自行补齐/裁齐数据行」），因此宁可报错。
 - 列名解析：CSV 形状里取一个不在列标题中的列名，等同**缺列** → `None`，与 dict 行 `row.get` 同口径（`_cell`）。整行出口（`gr` / `gar` / 区间整行）才把数组行按标题配成 dict（`dict(zip(columns, row))`），索引与探测路径始终只持有行引用。
-- 零复制：`_csv_columns` 只复制**外层容器**（`list(data)`），行对象原样保留——`t.rows[0] is 传入的那行 list` 为 `True`。这与「索引只存行引用，不复制行」是同一条性能承诺：CSV 形状不会先整表转成 dict 再建索引。
+- CSV 形状不会预先转换成整表 dict，但 `Table` 会在构造时递归冻结并拥有输入数据快照；因此行对象身份不再与调用方传入的 list 相同。索引保存的是快照行引用，避免索引构建阶段重复复制行。
 - 形状在构造 `Table` 时一次性判定，运行期不再判别：生成码里只有槽位访问 `_T['customers'].s0`。
 
 ---
@@ -217,7 +218,7 @@ $lookup($.region, 'rates', 'region', 'rate',
 - **修订（v0.3）**：谓词按真值判断，返回非布尔不报错。v0.2 承诺的「返回非布尔 → 运行期 `TypeError`」没有实现（`Index.q` / `Index.qa` 里就是 `if pred(left, r)`）。写谓词时请自己保证返回布尔。
 - 复杂度：有等值前缀 ≈ 索引查找；右键 `null` + 区间 = O(左行 × log 右表)；纯扫描形态 O(左行 × 右表行)，只适合小表。
 - 区间形态的口径（读结果时容易踩）：①第 1 参（左键）不参与区间匹配，区间只按谓词里的 `$l.` 表达式取值；②`lo` 行为 `null` 的右行不进区间索引，永远不会被命中；③区间允许重叠时，`pick` 从 `lo` 最大的一侧往前扫，命中 `lo` 最大的那一行（后写的档位覆盖先写的），`pick_all` 与 `pva` / `pra` 返回全部重叠区间（按 `lo` 升序）；④`strategy='one'` 不做「只应有一行」的校验。
-- 取值口径：右行缺该列时取到 `null`（与「列存在但值为 `null`」不可区分）；`Index.g` / `Index.a` 返回的是右表的行引用与内部列表本体，只读，就地修改会污染同一份索引。
+- 取值口径：右行缺该列时取到 `null`（与「列存在但值为 `null`」不可区分）；`Index.g` / `Index.a` 返回的是 Table 冻结快照中的行与不可变序列，不可通过这些出口原地修改索引数据。自定义对象的内部可变状态仍不在冻结范围内。
 
 ### 4.6 `output.where` 与 `output.expand`
 
@@ -422,15 +423,15 @@ def run(_d, tables=None):
 | 规格缺表名 | `TypeError` | `规格缺少表名` |
 | 模式非法（运行期） | `ValueError` | `mode 必须是 'strict' 或 'loose'，得到 'x'` |
 | 策略非法（运行期） | `ValueError` | `strategy 必须是 'one' / 'first' / 'all'，得到 'x'` |
-| 右表行非 `dict` | `AttributeError` | `'list' object has no attribute 'get'`（未做友好包装，见 §2） |
+| 右表行形态非法 | `TypeError` / `ValueError` | `Table` 构造期拒绝并说明应使用 dict 行或 CSV 形状（不再落到 `AttributeError`） |
 
-**修订（v0.3）**：v0.2 的这张表带 `join:` 前缀、带表名与行号（如 `join: 表 'customers' 的第 3 行不是 dict（得到 list）`）。实现没有这些前缀：索引层的错误只知道自己手里的键，拿不到「第几行」。上表以实现为准。
+**修订（v0.3）**：v0.2 的这张表带 `join:` 前缀、带表名与行号（如 `join: 表 'customers' 的第 3 行不是 dict（得到 list）`）。实现没有这些前缀：现行 `Table` 在构造期按确定性行形态校验，错误只报告形态与示例，不再进入索引层的 `AttributeError`。
 
 ---
 
 ## 8. manifest 与可复现
 
-- manifest 键集（2.2.3）：`name`、`schema_sha1`、`artifact`、`trace_artifact`、`artifact_sha256`、`generator_version`、`runtime_helper_hash`、`lines`、`chars`、`cython`；另有侧车 `<name>.manifest.json`。
+- manifest 键集（2.6.3）：`name`、`schema_sha1`、`artifact`、`trace_artifact`、`artifact_sha256`、`generator_version`、`runtime_helper_hash`、`lines`、`chars`、`cython`、`inline_all`；另有侧车 `<name>.manifest.json`。
 - 未新增 `tables` / `lookups` 键（v0.2 的计划未落地）。理由：表名与列名已经出现在 `schema_sha1` 覆盖的表达式文本里，单独再记一份没有消费者——产物运行时才注入表，构建期根本没有表对象。
 - 不记录表数据、不记录表哈希（构建期没有表）。
 - 运行时数据漂移不在校验范围：换一份右表数据，产物哈希不变。

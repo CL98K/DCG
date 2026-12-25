@@ -6,7 +6,6 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import importlib as _importlib
 import math as _math
 import os
 import re
@@ -15,7 +14,25 @@ from . import ir as _ir
 from .jx import FIELD_REF, Unsupported, analyze_py_segment, compile_expr, split_chain
 from .jx.compiler import PY_SAFE_MODULES, _PY_ROW_PLACEHOLDER
 from .runtime import SOURCE
-from .schema import SchemaError, validate
+from .schema import NAME_RE, SchemaError, validate
+from .codegen_io import publish_artifacts
+from .codegen_analysis import (
+    _BOOL_BIN_OPS, _BOOL_FUNCS, _bool_valued, _chain,
+    _func_kind, _has_free_data_ref, _index_const_chain, _is_const,
+    stable_topo as _stable_topo, is_pure_ir as _is_pure_ir,
+    _mentions_position, _mentions_position_call, canonical_json, gen_name,
+    schema_sha1, literal_kind as _lit_kind, literal_truth as _lit_tru,
+    cse_key as _cse_key, finite_number as _finite_number,
+)
+from .codegen_text import (
+    _BARE_DOLLAR_RE, _QUOTED, _mask_backticks_for_parse,
+    _pyblock_stmts_use_dollar, _safe_modules_used, _sub_name, _unquoted_parts,
+    literal_text as _literal_text,
+    uses_runtime_helpers as _uses_runtime_helpers,
+    runtime_local_bindings as _runtime_local_bindings,
+)
+from . import codegen_validation as _validation
+from . import codegen_predicate as _predicate
 
 __all__ = ["generate", "build", "gen_name", "canonical_json", "schema_sha1"]
 
@@ -33,6 +50,8 @@ _DEPS = {
     "_eq": ("_num",), "_ne": ("_eq",), "_in": ("_eq",), "_cn": ("_eq",),
     "_nt": ("_tru",), "_or": ("_tru",), "_and": ("_tru",),
     "_ix": ("_S",), "_jn": ("_S",),
+    "_S": ("_ja", "_jo", "_jsonable"),
+    "_jsonable": ("_ja", "_jo"),
 }
 
 #: jx 函数 -> runtime helper
@@ -174,48 +193,9 @@ _FOLD_CMP = {
 }
 
 
-def _lit_kind(v):
-    """字面量的 JSON 类别；`bool` 必须与 `num` 分开（1.8 里 `true = 1` 是 false）。"""
-    if isinstance(v, bool):
-        return "bool"
-    if isinstance(v, (int, float)):
-        return "num"
-    if isinstance(v, str):
-        return "str"
-    if v is None:
-        return "null"
-    return "other"
-
-
-def _lit_tru(v):
-    """字面量的 JSONata 真值（`and`/`or` 折叠用，口径同 `runtime._tru`）。"""
-    if v is None or isinstance(v, bool):
-        return bool(v)
-    if isinstance(v, (int, float)):
-        return v != 0
-    if isinstance(v, str):
-        return v != ""
-    return bool(v)
-
-
 #: CSE 不提升的函数：每次调用结果不同，合并两次调用会改变语义。
 _CSE_IMPURE = frozenset({"$random", "$shuffle", "$now", "$millis", "$eval"})
 
-
-def _cse_key(node):
-    """CSE 用的**结构键**：抹掉末尾的 `(行, 列)` 位置信息（`dcg.ir.loc_of`）。
-"""
-    if isinstance(node, list):
-        return tuple(_cse_key(x) for x in node)
-    if not isinstance(node, tuple):
-        return node
-    items = list(node)
-    if len(items) > 1:
-        last = items[-1]
-        if (isinstance(last, tuple) and len(last) == 2
-                and all(isinstance(v, int) for v in last)):
-            items.pop()
-    return tuple(_cse_key(x) for x in items)
 
 #: 从**运算上下文**反向推导类型时，哪些函数只接受数值实参 / 只接受字符串实参
 _NUM_ARG_FUNCS = frozenset({
@@ -258,259 +238,6 @@ _STREAM_FOLDS = {"$sum": "_sm", "$average": "_av",
 #: 场景、阈值可调的保守选择（低列数时省下的绝对时间不值得多一条发射分支的维护面）。
 #: 不要为了让测试变绿而改这个数字。
 _COLUMN_APPEND_MIN = 5
-
-
-def _unquoted_parts(text):
-    """`text` 里字符串字面量**之外**的片段（模块名检索只看这些）。"""
-    return [p for i, p in enumerate(_QUOTED.split(text)) if i % 2 == 0]
-
-
-def _safe_modules_used(text):
-    """产物里用到的 `PY_SAFE_MODULES` 模块名（反引号段可写 `json.loads($)` 之类）。
-"""
-    found = set()
-    for part in _unquoted_parts(text):
-        for mod in PY_SAFE_MODULES:
-            if re.search(r"(?<![\w.])%s\s*\." % re.escape(mod), part):
-                found.add(mod)
-    return sorted(found)
-
-
-_QUOTED = re.compile(r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")")
-
-
-def _sub_name(text: str, name: str, repl: str) -> str:
-    """把裸名 `name` 换成 `repl`，**跳过字符串字面量内部**（列名 key 不能被改写）。"""
-    pat = re.compile(r"(?<![\w.])%s(?![\w])" % re.escape(name))
-    parts = _QUOTED.split(text)
-    return "".join(p if i % 2 else pat.sub(repl, p) for i, p in enumerate(parts))
-
-
-def _pyblock_stmts_use_dollar(stmts: str) -> bool:
-    """块体里是否出现了**裸** ``$``（即「当前行 / 整份数据本身」）。
-"""
-    # 先把反引号段的内容也取出来参与判断（段内可能有 `$`），再把 `$.链` 整体剥掉。
-    body = []
-    i = 0
-    n = len(stmts)
-    while i < n:
-        c = stmts[i]
-        if c == "\\" and i + 1 < n and stmts[i + 1] == "`":
-            body.append("`")                 # `\`` 是字面反引号，不是段分隔
-            i += 2
-            continue
-        if c == "`":
-            end = stmts.find("`", i + 1)
-            while end > 0 and stmts[end - 1] == "\\":
-                end = stmts.find("`", end + 1)
-            if end < 0:
-                body.append(stmts[i + 1:])
-                break
-            body.append(stmts[i + 1:end])    # 段内容参与判断
-            i = end + 1
-            continue
-        body.append(c)
-        i += 1
-    text = "".join(body)
-    text = FIELD_REF.sub("", text)           # `$.a.b` 是字段引用，不是裸 `$`
-    text = text.replace(_PY_ROW_PLACEHOLDER, "")   # jx 掩码阶段的占位符
-    return _BARE_DOLLAR_RE.search(text) is not None
-
-
-#: 独立的 `$`（前后都不是标识符字符 / 不是另一个 `$`）。
-_BARE_DOLLAR_RE = re.compile(r"\$(?![A-Za-z_0-9$])")
-
-
-def _mask_backticks_for_parse(text: str) -> str:
-    """把反引号段换成标识符占位符，让块体足以通过 `ast.parse(mode="exec")`。
-"""
-    out = []
-    seen = 0
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == "\\" and i + 1 < n and text[i + 1] == "`":
-            out.append("`")
-            i += 2
-            continue
-        if c == "`":
-            end = text.find("`", i + 1)
-            while end > 0 and text[end - 1] == "\\":
-                end = text.find("`", end + 1)
-            if end < 0:                      # 未闭合：原样留给 ast 报错
-                out.append(text[i:])
-                break
-            out.append("__jxbt%d" % seen)
-            seen += 1
-            i = end + 1
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-
-# ---------------------------------------------------------------- 命名 / 哈希
-def canonical_json(schema: dict) -> str:
-    """规范序列化：键排序 + 紧凑分隔符 —— `schema_sha1` 的唯一口径。"""
-    return json.dumps(schema, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False)
-
-
-def schema_sha1(schema: dict) -> str:
-    return hashlib.sha1(canonical_json(schema).encode("utf-8")).hexdigest()
-
-
-def gen_name(schema: dict) -> str:
-    """产物模块名 = `schema["name"]`（D3：人类可读、可 diff、确定性）。
-"""
-    if not isinstance(schema, dict) or not isinstance(schema.get("name"), str):
-        raise SchemaError("name", "gen_name() 需要含字符串 name 的 schema")
-    return schema["name"]
-
-
-# ---------------------------------------------------------------- IR -> 链
-def _chain(node):
-    """`("index", base, ("lit", k), loc)` 链 -> `(k0, k1, ...)`；非常量返回 None。"""
-    segs: list = []
-    cur = node
-    while True:
-        k = cur[0]
-        if k == _ir.ROOT:
-            return tuple(reversed(segs))
-        if k != _ir.INDEX:
-            return None
-        idx = cur[2]
-        if idx[0] != _ir.LIT or not isinstance(idx[1], (str, int)) \
-                or isinstance(idx[1], bool):
-            return None
-        segs.append(idx[1])
-        cur = cur[1]
-
-
-def _index_const_chain(node):
-    """常量下标链 -> `(k0, k1, ...)`；非常量返回 None。
-"""
-    return _chain(node)
-
-
-def _is_const(spec: dict) -> bool:
-    """常量字段（`const` 或引用了纯常量表达式）：逐行同值。"""
-    return "const" in spec
-
-
-def _has_free_data_ref(node) -> bool:
-    """节点里是否出现**读当前行/整份数据**的引用（`FIELD`/`ROOT`/`INDEX`）。
-"""
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if not isinstance(n, tuple) or not n:
-            continue
-        k = n[0]
-        if k in (_ir.FIELD, _ir.ROOT, _ir.INDEX):
-            return True
-        if k == _ir.LAMBDA:
-            # 内层 lambda 的形参会遮蔽外层，但它的**函数体**仍可能读数据 ——
-            return True
-        stack.extend(c for c in n[1:] if isinstance(c, tuple))
-    return False
-
-
-def _mentions_position(node, params) -> bool:
-    """函数体里是否用到了「回调第二形参」（索引位）之外的位置信息。
-"""
-    if len(params) < 2:
-        # 即使没有第二形参，`$position` 也可能出现在函数体里 —— 内联成推导式后
-        return _mentions_position_call(node)
-    idx = params[1]
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if not isinstance(n, tuple) or not n:
-            continue
-        if n[0] == _ir.VAR and n[1] == idx:
-            return True
-        if n[0] == _ir.CALL and n[1] == "$position":
-            return True
-        stack.extend(c for c in n[1:] if isinstance(c, tuple))
-        if n[0] == _ir.LAMBDA:
-            # 内层 lambda 的形参会遮蔽 —— 但那种写法本身就放弃了内联（见上）。
-            return True
-    return False
-
-
-def _mentions_position_call(node) -> bool:
-    """函数体里是否出现 `$position`（内联成推导式后没有对应的下标来源）。"""
-    stack = [node]
-    while stack:
-        n = stack.pop()
-        if not isinstance(n, tuple) or not n:
-            continue
-        if n[0] == _ir.CALL and n[1] == "$position":
-            return True
-        if n[0] == _ir.LAMBDA:
-            return True
-        stack.extend(c for c in n[1:] if isinstance(c, tuple))
-    return False
-
-
-def _bool_valued(node) -> bool:
-    """节点是否**只可能**产出 `True` / `False` / `undefined`（布尔上下文里 `_tru` 恒等）。
-"""
-    if not isinstance(node, tuple) or not node:
-        return False
-    k = node[0]
-    if k == _ir.BIN:
-        op = node[1]
-        if op in _BOOL_BIN_OPS:
-            return True
-        # `and`/`or` 的 JSONata 语义返回布尔（见 runtime `_and`/`_or`）
-        return op in ("and", "or")
-    if k == _ir.UNARY:
-        return node[1] == "not"
-    if k == _ir.CALL:
-        return node[1] in _BOOL_FUNCS
-    if k == _ir.COND:
-        # 三元两端都是布尔值 -> 整体是布尔值
-        return _bool_valued(node[2]) and _bool_valued(node[3])
-    return False
-
-
-#: 结果恒为布尔的二元运算符（`=`/`!=`/`in` 返回 False 而非 undefined，仍属布尔域）。
-_BOOL_BIN_OPS = frozenset({"<", "<=", ">", ">=", "=", "!=", "in"})
-
-#: 结果恒为布尔（或 undefined）的函数。
-_BOOL_FUNCS = frozenset({"$exists", "$boolean", "$contains"})
-
-
-def _func_kind() -> str:
-    """`output.filter` / `output.post` 里「外部函数」形态的 kind 标记。
-"""
-    return "func"
-
-
-def _cycle_hint(deps: dict, names) -> str:
-    """在必含环的子集里找出一条环路径，用于 SchemaError 文案（确定性）。"""
-    subset = set(names)
-
-    def dfs(n, stack):
-        if n in stack:
-            i = stack.index(n)
-            return " -> ".join(stack[i:] + [n])
-        for d in sorted(deps.get(n, ())):
-            if d in subset:
-                r = dfs(d, stack + [n])
-                if r:
-                    return r
-        return ""
-
-    for n in names:
-        r = dfs(n, [])
-        if r:
-            return r
-    return " -> ".join(names)
 
 
 # ---------------------------------------------------------------- 生成器
@@ -1940,7 +1667,7 @@ class _Gen:
             # 乘积却是 inf —— 只查操作数不够。
             v = self._folded(node)
             if v is not _NOFOLD:
-                return _lit_kind(v) == "num" and _math.isfinite(v)
+                return _finite_number(v)
             # 不可折叠 ⇒ 至少一侧不是字面量，此时能认作有限的只剩整型
             # （Python `int` 无界，`+`/`-`/`*` 不会溢出成 inf）。
             return (self._int_provable(node[2])
@@ -2096,14 +1823,13 @@ class _Gen:
 
     @staticmethod
     def _uses_helpers(text: str) -> bool:
-        return bool(set(re.findall(r"[A-Za-z_]\w*", text)) & _IMPORT_NAMES)
+        return _uses_runtime_helpers(text, _IMPORT_NAMES)
 
     @staticmethod
     def _local_binds(text: str) -> list:
         """把产物里**实际用到**的 runtime helper 在 `run` 开头绑成局部名。
 """
-        used = set(re.findall(r"[A-Za-z_]\w*", text)) & set(SOURCE)
-        return [" " + n + "=_g[" + repr(n) + "]" for n in sorted(used)]
+        return _runtime_local_bindings(text, SOURCE)
 
     @staticmethod
     def is_string_call(node) -> bool:
@@ -2192,62 +1918,19 @@ class _Gen:
         return fn + "(" + ",".join(self.emit(a) for a in args) + ")"
 
     # ---------------------------------------------------- 表连接 `$lookup`
-    #: 谓词里的左行只能是 `$l.` / `$.`；`$r.` 留给候选右行
-    _PRED_VAR = re.compile(r"\$(l|r)\.([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)")
+    #: 保留历史私有属性名，实际实现位于无状态 predicate 模块。
+    _PRED_VAR = _predicate.PRED_VAR
 
     @staticmethod
     def _pred_flatten(text, side):
-        """把 `$.a.b` 折成 `$<side>.a.b`，让谓词只剩 `$l.` / `$r.` 两种写法。
-
-        JX 的 `$.` 与 `$l.` 是同一行（左行）：不折算的话 `$.amount` 会以 `$` 变量
-        进入下标链，既匹配不上区间图样（拿不到 `bisect`，退化成逐行扫全表），
-        报错信息也解释不清。折成 `$l.` 之后两种写法走同一条路。
-        """
-        out = []
-        i = 0
-        n = len(text)
-        while i < n:
-            c = text[i]
-            if c in "'\"":
-                j = i + 1
-                while j < n and text[j] != c:
-                    j += 2 if text[j] == "\\" else 1
-                out.append(text[i:j + 1])
-                i = j + 1
-                continue
-            if text.startswith("$.", i) or (c == "$" and i + 1 == n):
-                out.append("$" + side)
-            else:
-                out.append(c)
-            i += 1
-        return "".join(out)
+        return _predicate.pred_flatten(text, side)
 
     def _pred_rewrite(self, text):
-        """把谓词里的 `$l.x` / `$r.x` 换成可逐行编译的变量引用。
-
-        JX 的路径只支持 `$` 起头（`$r.lo` 不是合法路径），所以先换成 `$l0` /
-        `$r0` 这样的变量，发射时再经 `_params` 映射成 `R['x']` / `_r['x']`。
-        返回 `(新文本, {变量名: (side, 路径)})`。
-        """
-        text = self._pred_flatten(text, "l")
-        info = {}
-
-        def sub(m):
-            base, path = m.group(1), m.group(2)
-            name = "%s%d" % (base, len(info))
-            info[name] = (base, path)
-            return "$" + name
-
-        return self._PRED_VAR.sub(sub, text), info
+        return _predicate.pred_rewrite(text)
 
     @staticmethod
     def _pred_map(info, data_var):
-        """`{变量名: (side, 路径)}` -> 发射用的 `{变量名: Python 取值表达式}`。"""
-        out = {}
-        for name, (base, path) in info.items():
-            prefix = "_r" if base == "r" else data_var
-            out[name] = prefix + "".join("[%r]" % p for p in path.split("."))
-        return out
+        return _predicate.pred_map(info, data_var)
 
     def _need_lit_str(self, node, what: str) -> str:
         if not self._lit_str(node):
@@ -2256,102 +1939,22 @@ class _Gen:
 
     @staticmethod
     def _ppath(node, info):
-        """`$l.a.b` / `$.a` / `$r.a` -> `('l'|'r', 'a.b')`；不是纯路径返回 None。"""
-        segs = []
-        cur = node
-        while isinstance(cur, tuple) and cur and cur[0] == _ir.INDEX:
-            name = cur[2]
-            if not (isinstance(name, tuple) and name and name[0] == "name"):
-                return None
-            segs.append(name[1])
-            cur = cur[1]
-        if not (isinstance(cur, tuple) and cur and cur[0] == _ir.VAR):
-            return None
-        base = cur[1]
-        if base in info:
-            if segs:
-                return None
-            return info[base]
-        if base not in ("$l", "$r", "$") or not segs:
-            return None
-        segs.reverse()
-        return ("r" if base == "$r" else "l", ".".join(segs))
+        return _predicate.ppath(node, info)
 
     def _null_eq_path(self, node, info):
-        """`$r.hi = null`（两侧顺序任意）-> `'hi'`。"""
-        if not (isinstance(node, tuple) and node[0] == _ir.BIN
-                and node[1] == "="):
-            return None
-        a, b = node[2], node[3]
-        pa = self._ppath(a, info)
-        if pa and pa[0] == "r" and b[0] == _ir.LIT and b[1] is None:
-            return pa[1]
-        pb = self._ppath(b, info)
-        if pb and pb[0] == "r" and a[0] == _ir.LIT and a[1] is None:
-            return pb[1]
-        return None
+        return _predicate.null_eq_path(node, info)
 
     def _hi_of(self, node, info):
-        """`x < $r.hi` / `$r.hi > x` -> `'hi'`（上界为开区间才可走 bisect）。"""
-        if not (isinstance(node, tuple) and node[0] == _ir.BIN):
-            return None
-        op = node[1]
-        pa, pb = self._ppath(node[2], info), self._ppath(node[3], info)
-        if pa is None or pb is None:
-            return None
-        if op == "<" and pa[0] == "l" and pb[0] == "r":
-            return pb[1]
-        if op == ">" and pa[0] == "r" and pb[0] == "l":
-            return pa[1]
-        return None
+        return _predicate.hi_of(node, info)
 
     def _cmp_hi(self, node, info):
-        if not (isinstance(node, tuple) and node[0] == _ir.BIN):
-            return None
-        if node[1] == "or":
-            # `($r.hi = null or x < $r.hi)`：开区间上界写成「无上界」的常见形态
-            for a, b in ((node[2], node[3]), (node[3], node[2])):
-                name = self._null_eq_path(a, info)
-                if name is not None:
-                    return name if self._hi_of(b, info) == name else None
-            return None
-        return self._hi_of(node, info)
+        return _predicate.cmp_hi(node, info)
 
     def _cmp_lo(self, node, info):
-        """`$r.lo <= x` / `x >= $r.lo` -> `(x_node, 'lo')`。"""
-        if not (isinstance(node, tuple) and node[0] == _ir.BIN):
-            return None
-        op = node[1]
-        a, b = node[2], node[3]
-        pa, pb = self._ppath(a, info), self._ppath(b, info)
-        if pa is None or pb is None:
-            return None
-        if op == "<=" and pa[0] == "r" and pb[0] == "l":
-            return (b, pa[1])
-        if op == ">=" and pa[0] == "l" and pb[0] == "r":
-            return (a, pb[1])
-        return None
+        return _predicate.cmp_lo(node, info)
 
     def _range_pat(self, node, info):
-        """识别 `$r.lo <= x and x < $r.hi`（含 `$r.hi = null or ...` 变体）。
-
-        命中返回 `(x_node, lo_path, hi_path)`，交给 `RangeIndex` 走 bisect；
-        其它谓词返回 None（逐行扫描候选）。
-        """
-        if not (isinstance(node, tuple) and node[0] == _ir.BIN
-                and node[1] == "and"):
-            return None
-        lo = self._cmp_lo(node[2], info)
-        if lo is None:
-            lo = self._cmp_lo(node[3], info)
-            if lo is None:
-                return None
-            hi = self._cmp_hi(node[2], info)
-        else:
-            hi = self._cmp_hi(node[3], info)
-        if hi is None:
-            return None
-        return (lo[0], lo[1], hi)
+        return _predicate.range_pat(node, info)
 
     def _lk_slot(self, table, rkeys, mode, strat, kind, hi) -> int:
         """登记索引规格，返回槽位号（同规格复用同一槽位）。"""
@@ -2678,13 +2281,25 @@ class _Gen:
             return None
         init = self.lit(args[2][1])
         helper = _OPS[op]
+        elem_type = self._elem_type(args[0])
+        inline_numeric = False
+        if elem_type in _NUM_TYPES and isinstance(args[2][1], (int, float)) \
+                and not isinstance(args[2][1], bool):
+            # `itype`（或已推断的元素类型）与数值 init 证明累加器和每个元素
+            # 都是数值；直接发射算术，省掉每个元素一次 `_ad`/`_sb`/`_ml` 调用。
+            # 这与 map/filter 的 typed-element 裸运算一致：违背类型承诺的数据
+            # 不在此快路径的语义范围内。未知/optional 列表仍走原 helper 路径。
+            inline_numeric = True
         if self._is_listy(args[0]):
             # `_as_list` 是**可证**提升（不是「也许」）：`_rd` 对非容器入参返回
             acc_var = self.tmp()
             item_var = self.tmp()
             self._defs.append(f"{acc_var}={init}")
             self._defs.append(f"for {item_var} in {arr}:")
-            self._defs.append(f" {acc_var}={helper}({acc_var},{item_var})")
+            if inline_numeric:
+                self._defs.append(f" {acc_var}={acc_var}{op}{item_var}")
+            else:
+                self._defs.append(f" {acc_var}={helper}({acc_var},{item_var})")
             return acc_var
         # 证不出数组：`_rd(a, f, init)` 的语义是「非容器 -> undefined；空 -> init；
         # 否则逐元素折」，一次 `_rd` 调用就覆盖了前两种情况，不必先探一次类型。
@@ -2698,7 +2313,10 @@ class _Gen:
         self._defs.append(f"{acc_var}={init}")
         self._defs.append(f"if type({t0}) is list:")
         self._defs.append(f" for {item_var} in {t0}:")
-        self._defs.append(f"  {acc_var}={helper}({acc_var},{item_var})")
+        if inline_numeric:
+            self._defs.append(f"  {acc_var}={acc_var}{op}{item_var}")
+        else:
+            self._defs.append(f"  {acc_var}={helper}({acc_var},{item_var})")
         self._defs.append(f"else:")
         self._defs.append(f" {acc_var}=_rd({t0},{helper},{init})")
         return acc_var
@@ -2872,13 +2490,9 @@ class _Gen:
 
     @staticmethod
     def lit(v) -> str:
-        if type(v) is float and not _math.isfinite(v):
-            # `repr(float('inf'))` 是 `inf`，原样拼进产物会变成未定义名（NameError）。
-            # 非有限数只可能来自溢出字面量或常量折叠，写成显式构造式，语义仍是浮点 inf/nan。
-            if v != v:
-                return "float('nan')"
-            return "float('inf')" if v > 0 else "float('-inf')"
-        return repr(v)
+        # Keep the historic method for callers; the stateless renderer lives in
+        # codegen_text so literal formatting can be tested independently.
+        return _literal_text(v)
 
     # ---------------------------------------------------- py{} 多语句块
     def pyblock(self, node) -> str:
@@ -3380,14 +2994,7 @@ class _Gen:
 
     def _pure_node(self, node) -> bool:
         """子树里没有用户代码、没有非纯内建（`_expr_shareable` 的递归体）。"""
-        if not isinstance(node, tuple) or not node:
-            return True
-        k = node[0]
-        if k in (_ir.PY, _ir.PYBLOCK, _ir.RFUNC):
-            return False
-        if k == _ir.CALL and node[1] in _CSE_IMPURE:
-            return False
-        return all(self._pure_node(c) for c in _ir.children(node))
+        return _is_pure_ir(node, _CSE_IMPURE)
 
     def _share_row_parts(self, cells) -> list:
         """`shape="rows"`：把**同一行里文本完全相同**的格子合并成一次求值（P1）。
@@ -3805,19 +3412,7 @@ class _Gen:
     def _stable_topo(self, deps: dict, names: list, path: str) -> list:
         """依赖拓扑序；同层按声明顺序 tie-break（保证产物逐字节可复现）。
 """
-        order: list = []
-        done: set = set()
-        remaining = list(names)
-        while remaining:
-            ready = [n for n in remaining if deps[n] <= done]
-            if not ready:
-                raise SchemaError(path, "字段依赖成环: "
-                                  + _cycle_hint(deps, remaining))
-            for n in ready:
-                order.append(n)
-                done.add(n)
-            remaining = [n for n in remaining if n not in done]
-        return order
+        return _stable_topo(deps, names, path)
 
     # ---------------------------------------------------- 产物装配
     def _expr_roots(self) -> list:
@@ -4389,80 +3984,23 @@ class _Gen:
 
 # ---------------------------------------------------------------- 公开 API
 def _check_reserved(schema: dict) -> None:
-    for fname in schema["out"]["fields"]:
-        if fname in _RESERVED or fname.startswith("_"):
-            raise SchemaError(
-                f"out.fields.{fname}",
-                f"字段名 {fname!r} 与生成码内部名冲突（保留名/前缀 _）；请改名")
+    return _validation.check_reserved(schema, _RESERVED)
 
 
 def _check_aggregate_shape(norm: dict) -> None:
-    """`aggregate` 只在 `shape="dict"` 下有意义，其余形状一律**构建期**报错。
-"""
-    shape = norm["output"]["shape"]
-    if shape == "dict":
-        return
-
-    def walk(fields: dict, prefix: str) -> None:
-        for fname, spec in fields.items():
-            path = f"{prefix}.{fname}"
-            if spec.get("aggregate"):
-                raise SchemaError(
-                    path,
-                    f'"aggregate" 只在 output.shape 为 "dict" 时生效（它把该 '
-                    f'object 字段拆成子键「列」，行式容器没有列的位置），当前 '
-                    f'output.shape 是 "{shape}"；要聚合请把 output.shape 改成 '
-                    f'"dict"，或删掉该字段的 "aggregate"')
-            sub = spec.get("fields")
-            if sub:
-                walk(sub, path + ".fields")
-
-    walk(norm["out"]["fields"], "out.fields")
+    return _validation.check_aggregate_shape(norm)
 
 
 def _qualname_importable(q: str) -> tuple[bool, str]:
-    """qualname 能否被产物运行期的 `_x` 解析回来（与产物同款「从长到短试」）。
-"""
-    if not q:
-        return False, "qualname 为空"
-    if "<locals>" in q or "<lambda>" in q or "<listcomp>" in q:
-        return False, f"qualname 不可导入（局部作用域/匿名函数）：{q}"
-    s = q.rfind(".")
-    first_err = ""
-    while s > 0:
-        try:
-            mod = _importlib.import_module(q[:s])
-        except Exception as e:                      # noqa: BLE001 - 见下
-            if not first_err:
-                first_err = f"{type(e).__name__}: {e}"
-            s = q.rfind(".", 0, s)
-            continue
-        o = mod
-        try:
-            for k in q[s + 1:].split("."):
-                o = getattr(o, k)
-        except AttributeError as e:
-            # 模块对了但属性链断了：换更短的前缀也没意义，直接判失败
-            return False, f"属性链不可取（{e}）；模块 {q[:s]!r} 里没有 " \
-                          f"{q[s + 1:]!r}"
-        return True, ""
-    return False, (f"没有可取的前缀能 import 成模块（最后一次错误：{first_err}）；"
-                   f"产物在运行期也无法解析，注册对象必须模块级可导入")
+    """Compatibility shim for qualified-name validation."""
+    return _validation.qualname_importable(q)
 
 
 def _check_rfunc_importable(quals) -> None:
     """构建期验证每个 `rfunc` 的 qualname 能被产物 import 回来（见 `_qualname_importable`）。
 """
-    bad = []
-    for q in quals:
-        ok, why = _qualname_importable(q)
-        if not ok:
-            bad.append(f"$ 函数 {q!r} 在产物运行期无法导入：{why}")
-    if bad:
-        raise SchemaError(
-            "out.fields", "；".join(bad) +
-            "。修复：把注册对象定义在**模块级**（不要用 lambda / 闭包 / 局部函数），"
-            "或放在可 import 的模块里再注册")
+    return _validation.check_rfunc_importable(
+        quals, qualname_check=_qualname_importable)
 
 
 def _generate_norm(norm: dict, *, cython: bool = False,
@@ -4490,6 +4028,9 @@ def generate(schema: dict, *, cython: bool = False,
 
     `inline_all=False`（默认，debug 态）产物与旧版逐字节相同；`True`（release
     态）信任 schema 声明类型并去掉 `run` 里的 `_g` 调试绑定。
+    `inline_optional` 与 `inline_all` 是正交开关：前者只选择 optional
+    undefined 守卫的发射形式（`is _U` 或 `is_u(...)`），不会改变 release
+    形态；后者也不会替 caller 改写 `inline_optional`。
     """
     return _generate_norm(validate(schema), cython=cython,
                           inline_optional=inline_optional,
@@ -4536,37 +4077,30 @@ def _generator_version() -> str:
 def build(schema: dict, out_dir: str, *, name: str | None = None,
           overwrite: bool = False, inline_all: bool = False, registry=None,
           strict_qualname: bool = True) -> dict:
-    """落盘 `gen/<name>.py` + `gen/<name>.manifest.json` + manifest。
-"""
+    """落盘 Python、可选 trace 和 manifest；发布前完整生成并暂存全部产物。
+
+    各目标文件以单次 replace 发布；多个文件之间不具备文件系统级事务性。
+    """
     norm = validate(schema)
     if name is not None:
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+            raise SchemaError(
+                "name", f"必须是 [A-Za-z_][A-Za-z0-9_]*，得到 {name!r}")
         norm = dict(norm, name=name)
     mod = norm["name"]
     sha1 = schema_sha1(norm)
     src = _generate_norm(norm, inline_all=inline_all, registry=registry,
                          strict_qualname=strict_qualname)
-    gen_dir = os.path.join(out_dir, "gen")
-    os.makedirs(gen_dir, exist_ok=True)
-    path = os.path.join(gen_dir, mod + ".py")
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8", newline="") as f:
-            old = f.read()
-        if old != src and not overwrite:
-            raise SchemaError(
-                "name", f"schema 已变更: gen/{mod}.py 的内容与本次生成不同"
-                        f"（sha1 {sha1}）；确认要覆盖请传 overwrite=True")
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(src)
+    path = os.path.join(out_dir, "gen", mod + ".py")
     trace_artifact = None
+    artifacts = [(path, src)]
     if norm["output"].get("trace"):
-        # `trace=true`：额外生成**独立**的调试产物；正式产物与 trace=false 逐字节相同。
+        # `trace=true`：正式产物与 trace=false 逐字节相同。
         tsrc = _generate_norm(norm, trace=True, inline_all=inline_all,
                               registry=registry,
                               strict_qualname=strict_qualname)
-        tpath = os.path.join(gen_dir, mod + ".trace.py")
-        with open(tpath, "w", encoding="utf-8", newline="") as f:
-            f.write(tsrc)
-        trace_artifact = tpath
+        trace_artifact = os.path.join(out_dir, "gen", mod + ".trace.py")
+        artifacts.append((trace_artifact, tsrc))
     manifest = {
         "name": mod,
         "schema_sha1": sha1,
@@ -4581,11 +4115,24 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
         # 两态产物内容不同，构建参数必须随 manifest 一起自证来源。
         "inline_all": bool(inline_all),
     }
-    # 产物自证来源：与 `.py` 并排落一份 manifest JSON（P3-2）。
-    mpath = os.path.join(gen_dir, mod + ".manifest.json")
-    with open(mpath, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(manifest, ensure_ascii=False, indent=2,
-                           sort_keys=True) + "\n")
+    mpath = os.path.join(out_dir, "gen", mod + ".manifest.json")
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2,
+                               sort_keys=True) + "\n"
+    artifacts.append((mpath, manifest_text))
+
+    gen_dir = os.path.join(out_dir, "gen")
+    os.makedirs(gen_dir, exist_ok=True)
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            old = f.read()
+        if old != src and not overwrite:
+            raise SchemaError(
+                "name", f"schema 已变更: gen/{mod}.py 的内容与本次生成不同"
+                        f"（sha1 {sha1}）；确认要覆盖请传 overwrite=True")
+
+    # 写齐所有临时文件、并准备好旧版恢复副本后才开始发布。
+    # 传入模块对象以保留对 codegen.os 的测试注入能力。
+    publish_artifacts(artifacts, gen_dir, os_module=os)
     return manifest
 
 

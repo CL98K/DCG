@@ -135,6 +135,34 @@ class TestNoDebugBindsWhenOn:
 
 
 # --------------------------------------------------------------------------
+# 2a. `inline_all` 与 `inline_optional` 正交
+# --------------------------------------------------------------------------
+
+
+class TestInlineSwitchesAreOrthogonal:
+    def test_release_keeps_is_u_guard_when_optional_inlining_is_disabled(self):
+        """release 形态不应偷偷把 `inline_optional=False` 改回 True。"""
+        sch = _schema({
+            "opt": {"type": "str", "value": "$.opt", "optional": True},
+            "up": {"type": "str", "expr": "$uppercase($.opt)"},
+        })
+        src = dcg.generate(sch, inline_all=True, inline_optional=False)
+        guard_lines = [line for line in src.splitlines() if "None if" in line]
+
+        # `inline_all` 的 release 形态仍去掉调试绑定；守卫形式则由
+        # `inline_optional` 独立决定，不能因为 release 而改成 `is _U`。
+        assert "_g=globals()" not in src
+        assert any("is_u(" in line for line in guard_lines)
+        assert not any(" is _U else " in line for line in guard_lines)
+
+        # 形态不同但在合规输入上仍应得到同一结果。
+        row = [{"opt": "Ada"}]
+        assert _run(src, row) == _run(
+            dcg.generate(sch, inline_all=True, inline_optional=True), row
+        )
+
+
+# --------------------------------------------------------------------------
 # 3. 可证算子被内联
 # --------------------------------------------------------------------------
 

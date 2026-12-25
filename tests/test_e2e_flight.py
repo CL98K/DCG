@@ -2040,6 +2040,25 @@ class TestReduceInline(TestOptPassLocalBinds):
         assert "for _t2 in xs:" in src, src
         assert "_t1=_ad(_t1,_t2)" in src, src
 
+    @pytest.mark.parametrize("op, expected", [("+", 8), ("-", -4), ("*", 12)])
+    def test_numeric_itype_reduce_inlines_per_element_helper(self, op, expected):
+        """数值 `itype` + 数值 init 时，循环不再逐元素调用运算 helper。"""
+        expr = "$reduce(xs, function($a,$b){$a%s$b}, 2)" % op
+        src = self._gen(expr, extra={
+            "xs": {"type": "list", "value": "$.6", "itype": "int64"}})
+        helper = {"+": "_ad(", "-": "_sb(", "*": "_ml("}[op]
+        assert helper not in src, src
+        assert "_t1=_t1%s_t2" % op in src, src
+        got = self._run(src, [[0] * 6 + [[1, 2, 3]]])
+        assert got[0][1] == expected
+
+    def test_numeric_reduce_empty_list_keeps_init(self):
+        """typed 快路径对空列表仍返回 init，且不需要 helper。"""
+        src = self._gen("$reduce(xs, function($a,$b){$a+$b}, 9)", extra={
+            "xs": {"type": "list", "value": "$.6", "itype": "int64"}})
+        assert "_ad(" not in src, src
+        assert self._run(src, [[0] * 6 + [[]]])[0][1] == 9
+
     def test_loop_result_matches_helper(self):
         """内联与 `_rd` 逐值等价：空数组得 init、undefined 传播。"""
         from dcg.runtime import UNDEF
@@ -2139,5 +2158,3 @@ class TestReduceInline(TestOptPassLocalBinds):
         src = self._gen(expr)
         assert "_rd(" in src, src
         assert "for _t" not in src, src
-
-

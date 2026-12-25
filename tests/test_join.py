@@ -161,8 +161,8 @@ def test_prepare_builds_specs_and_bind_only_matches():
     # 已手建索引时 bind 只做绑定，不重建
     hand = Table(CUSTOMERS)
     hand.index(key="id")
-    bind([_spec()], {"customers": hand})
-    assert hand.s0.g(2)["name"] == "Bob"
+    bound = bind([_spec()], {"customers": hand})
+    assert bound["customers"].s0.g(2)["name"] == "Bob"
 
 
 def test_bind_rejects_bare_lists_and_missing_tables():
@@ -493,23 +493,23 @@ def test_specs_of_then_bind_matches_range_indexes():
 
     # prepare 与 bind 两条路都要能对上同一份规格
     t1 = Table(LADDER)
-    prepare(specs, {"ladder": t1}, release=False)
-    assert t1.s0.pick(30)["rate"] == 0.05
+    bound1 = prepare(specs, {"ladder": t1}, release=False)
+    assert bound1["ladder"].s0.pick(30)["rate"] == 0.05
 
     t2 = Table(LADDER)
     prepare(specs, {"ladder": t2}, release=False)
-    bind(specs, {"ladder": t2})
-    assert t2.s0.pick(120)["rate"] == 0.08
+    bound2 = bind(specs, {"ladder": t2})
+    assert bound2["ladder"].s0.pick(120)["rate"] == 0.08
 
 
 def test_bind_accepts_a_hand_built_range_index():
     """`find` 对区间索引按 `(key, hi)` 兜底：手工建的区间索引也能被 bind 认出。"""
     t = Table(LADDER)
     hand = t.range(key="lo", hi="hi")          # 恒记 strict/one
-    bind([_spec(table="ladder", key="lo", kind="range", hi="hi",
-                mode="strict", strategy="first")], {"ladder": t})
-    assert t.s0 is hand
-    assert t.s0.pv(30, "rate") == 0.05
+    bound = bind([_spec(table="ladder", key="lo", kind="range", hi="hi",
+                        mode="strict", strategy="first")], {"ladder": t})
+    assert bound["ladder"].s0 is hand
+    assert bound["ladder"].s0.pv(30, "rate") == 0.05
 
 
 def test_range_index_on_released_rows_raises_instead_of_empty():

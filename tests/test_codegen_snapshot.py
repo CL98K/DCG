@@ -673,6 +673,21 @@ class TestBuildSnapshot:
         assert m1 == m2
         assert m1["schema_sha1"] == dcg.codegen.schema_sha1(dcg.validate(sch))
 
+    @pytest.mark.parametrize("name", [
+        "../escape", "..\\escape", "/absolute", "C:\\absolute", "dir/name",
+    ])
+    def test_build_rejects_path_like_name_overrides(self, build_dir, name):
+        sch = _schema({"v": {"type": "any", "value": "$.v"}}, name="safe")
+        with pytest.raises(dcg.SchemaError, match="name"):
+            dcg.build(sch, build_dir, name=name)
+
+    def test_build_accepts_legal_name_override(self, build_dir):
+        sch = _schema({"v": {"type": "any", "value": "$.v"}}, name="safe")
+        manifest = dcg.build(sch, build_dir, name="legal_name2")
+        assert manifest["name"] == "legal_name2"
+        assert manifest["artifact"] == os.path.join(
+            build_dir, "gen", "legal_name2.py")
+
     def test_gen_name_is_deterministic_and_human_readable(self):
         sch = _schema({"v": {"type": "any", "value": "$.v"}}, name="readable_name")
         got = dcg.gen_name(dcg.validate(sch))
@@ -1078,4 +1093,3 @@ class TestNestedOptionalValueSemantics:
         exec(compile(src, "<tov>", "exec"), ns)
         assert ns["run"]([{"a": 7}]) == [[7]]
         assert ns["run"]([{"b": 1}]) == [[None]]
-

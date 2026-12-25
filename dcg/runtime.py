@@ -11,12 +11,39 @@ import re
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from decimal import (
     Decimal as _DEC,
     InvalidOperation as _INVALID_OP,
     ROUND_HALF_EVEN as _ROUND_HALF_EVEN,
     localcontext as _localctx,
 )
+from .value_shapes import _FrozenList as FrozenList
+
+
+def _ja(value):
+    """JSON-array shape, including DCG's immutable Table list wrapper."""
+    return type(value) is list or type(value) is tuple or isinstance(value, FrozenList)
+
+
+def _jo(value):
+    """JSON-object shape, including DCG's immutable Table dict wrapper."""
+    return type(value) is dict or isinstance(value, MappingProxyType)
+
+
+def _jsonable(value):
+    """Convert DCG immutable wrappers to JSON encoder native containers."""
+    if isinstance(value, FrozenList):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, MappingProxyType):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_jsonable(item) for item in value]
+    if type(value) is dict:
+        return {key: _jsonable(item) for key, item in value.items()}
+    if type(value) is tuple:
+        return [_jsonable(item) for item in value]
+    return value
 
 # 模块级局部别名：helper 里反复用到的 `math.sqrt` / `math.pow` 经别名访问省一层
 _M = math
@@ -372,7 +399,7 @@ def _in(a, b):
     if a is UNDEF or b is UNDEF:
         return False
     c = type(b)
-    if c is list or c is tuple:
+    if _ja(b):
         return any(_eq(a, x) for x in b)
     return _eq(a, b)
 
@@ -413,9 +440,9 @@ def _S(v):
             # `1e-05` 这类 JS 写成 `0.00001`：用 Decimal 转定点展开
             s = format(_DEC(s), "f")
         return s
-    if c is list or c is tuple or c is dict:
+    if _ja(v) or _jo(v):
         try:
-            return json.dumps(v, separators=(",", ":"), ensure_ascii=False,
+            return json.dumps(_jsonable(v), separators=(",", ":"), ensure_ascii=False,
                               allow_nan=False, default=_S)
         except (TypeError, ValueError):
             return UNDEF
@@ -471,7 +498,7 @@ def _ct(a):
     if a is UNDEF:
         return UNDEF
     c = type(a)
-    if c is list or c is tuple:
+    if _ja(a):
         return len(a)
     return 1
 
@@ -505,7 +532,7 @@ def _jn(a, sep=UNDEF):
         return UNDEF
     if sep is UNDEF or sep is None:
         sep = ""
-    if type(a) is not list and type(a) is not tuple:
+    if not _ja(a):
         a = [a]
     parts = []
     ap = parts.append
@@ -514,7 +541,7 @@ def _jn(a, sep=UNDEF):
         if x is UNDEF or x is None:
             continue
         c = type(x)
-        if c is list or c is tuple:
+        if _ja(x):
             ex(_S(y) for y in x if y is not UNDEF and y is not None)
         else:
             t = _S(x)
@@ -567,7 +594,7 @@ def _cn(a, b):
         return b in a
     except TypeError:
         pass
-    if type(a) is list or type(a) is tuple:
+    if _ja(a):
         return any(_eq(b, x) for x in a)
     return False
 
@@ -803,7 +830,7 @@ def _ix_get(a, i):
         if a is None:
             return None
         # 容器但下标类型不合法（如 list 用字符串下标）-> UNDEF；标量 -> 自身
-        return UNDEF if isinstance(a, (list, tuple, dict, str)) else a
+        return UNDEF if (_ja(a) or _jo(a) or isinstance(a, str)) else a
 
 
 # ---------------------------------------------------- 字符串补充（A 类）
@@ -1073,7 +1100,7 @@ _FNM_DEFAULTS = {
 def _fnm_props(options):
     """把 `options` 叠到 2.2.2 的默认 `properties` 上（非单字符串忽略）。"""
     p = dict(_FNM_DEFAULTS)
-    if type(options) is dict:
+    if _jo(options):
         for k in p:
             val = options.get(k, UNDEF)
             if type(val) is str and len(val) >= 1:
@@ -1475,7 +1502,7 @@ def _fnm(v, picture, options=UNDEF):
 def _sum_type_msg(a):
     """`$sum` 的失败文案。
     """
-    if type(a) is dict:
+    if _jo(a):
         return ("$sum: 元素必须是数值（实参是整个对象，不是数组 —— 想对某一列求和请写 "
                 "$sum($.列名)；`output.after` 里 `$` 是列字典时尤其如此）")
     return "$sum: 元素必须是数值"
@@ -1485,7 +1512,7 @@ def _sm(a):
     """`$sum(array)`：数值求和；undefined 跳过，不可加值报错。
     """
     # `dict` 必须在**任何 try 之前**拦下（DEFECT-002 复核发现的静默错误）。
-    if type(a) is dict:
+    if _jo(a):
         raise TypeError(_sum_type_msg(a))
     try:
         xs = a
@@ -1518,7 +1545,7 @@ def _sm(a):
 def _mn(a):
     # 性能：单遍扫描（350 -> 210 ns/op）。
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         # 单值提升：1.8 的 validateArguments 对数组型形参把标量包成单元素数组
         if a is UNDEF:
             return UNDEF
@@ -1545,7 +1572,7 @@ def _mn(a):
 def _mx(a):
     # 性能：单遍扫描（350 -> 202 ns/op）。
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         # 单值提升，理由同 `_mn`
         if a is UNDEF:
             return UNDEF
@@ -1572,7 +1599,7 @@ def _mx(a):
 def _av(a):
     # 性能：单遍累加，不再「过滤列表 + all 校验 + sum」三遍（656 -> 231 ns/op）。
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         # 单值提升，理由同 `_mn`
         if a is UNDEF:
             return UNDEF
@@ -1617,6 +1644,8 @@ def _as_list(v):
         return []
     if type(v) is list:
         return v
+    if isinstance(v, FrozenList):
+        return list(v)
     if type(v) is tuple:
         return list(v)
     return [v]
@@ -1626,7 +1655,7 @@ def _rv(a):
     """`$reverse`：**字符串是单元素序列**，不是字符序列。
     """
     c = type(a)
-    if c is list or c is tuple:
+    if _ja(a):
         return list(reversed(a))
     if a is UNDEF:
         return UNDEF
@@ -1736,7 +1765,7 @@ def _so(a, f=UNDEF):
     结构的副产物，不作为契约。
     """
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         if a is UNDEF:
             return UNDEF
         a = (a,)
@@ -1793,7 +1822,7 @@ def _sig(v, depth=0):
         return ("U",)
     if depth >= _SIG_MAX_DEPTH:
         return None
-    if t is list:
+    if t is list or isinstance(v, FrozenList):
         parts = []
         for x in v:
             s = _sig(x, depth + 1)
@@ -1809,7 +1838,7 @@ def _sig(v, depth=0):
                 return None
             parts.append(s)
         return ("T", tuple(parts))
-    if t is dict:
+    if t is dict or isinstance(v, MappingProxyType):
         # 键本身可哈希，直接进 `frozenset`；值与 `dict.__eq__` 一样按 `==` 比，
         # 所以键的哈希/相等语义（`1` 与 `True` 同键）原样保留。
         parts = []
@@ -1840,7 +1869,7 @@ def _ds(a):
     自定对象、NaN、嵌套过深的值没有可信签名，仍走 `slow` 线性兜底。
     """
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         return UNDEF if a is UNDEF else a
     if _ACC is not None and _HAS_DS and len(a) >= 8:
         # 双活：全是精确 int 时 Rust 的 HashSet 去重与下面的快路径逐值相同
@@ -1917,7 +1946,7 @@ def _mg(objs):
     """`$merge`：对象数组合并；任一元素不是对象 -> undefined。
     """
     c = type(objs)
-    if c is not list and c is not tuple:
+    if not _ja(objs):
         if objs is UNDEF:
             return UNDEF
         objs = (objs,)
@@ -1939,10 +1968,10 @@ def _ky(o):
     if o is UNDEF:
         return UNDEF
     c = type(o)
-    if c is dict:
+    if _jo(o):
         # 空对象 -> 空序列 -> undefined。
         return list(o.keys()) or UNDEF
-    if c is list or c is tuple:
+    if _ja(o):
         out = []
         ap = out.append
         seen = set()
@@ -1974,7 +2003,7 @@ def _lk(o, k):
     except AttributeError:
         pass
     c = type(o)
-    if c is list or c is tuple:
+    if _ja(o):
         out = []
         ap = out.append
         for x in o:
@@ -1989,18 +2018,18 @@ def _sr(o):
     """`$spread`：对象 -> 逐键拆成单键对象；数组 -> 递归展开；标量 -> 原样。
     """
     c = type(o)
-    if c is list or c is tuple:
+    if _ja(o):
         out = []
         for v in o:
             r = _sr(v)
             if r is UNDEF:
                 continue
-            if type(r) is list or type(r) is tuple:
+            if _ja(r):
                 out.extend(r)
             else:
                 out.append(r)
         return out if out else UNDEF
-    if c is dict:
+    if _jo(o):
         if not o:
             return UNDEF
         out = [{k: v} for k, v in o.items()]
@@ -2014,7 +2043,7 @@ def _sg(a, f=UNDEF):
     """`$single(array[, predicate])`：恰好一个元素时返回它，否则 undefined。
     """
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         if a is UNDEF:
             return UNDEF
         a = (a,)
@@ -2061,7 +2090,7 @@ def _fi(a, f):
 def _rd(a, f, init=UNDEF):
     """`$reduce(array, function($acc,$v){...}[, init])`：逐元素折叠。"""
     c = type(a)
-    if c is not list and c is not tuple:
+    if not _ja(a):
         return UNDEF
     n = len(a)
     if not n:
@@ -2078,9 +2107,9 @@ def _rd(a, f, init=UNDEF):
 def _ea(o, f):
     """`$each(obj, function($v,$k){...})`：按键值对回调。"""
     c = type(o)
-    if c is dict:
+    if _jo(o):
         items = list(o.items())
-    elif c is list or c is tuple:
+    elif _ja(o):
         items = list(enumerate(o))
     else:
         return UNDEF
@@ -2196,7 +2225,7 @@ def _hb(v):
     """`before` 的返回值守卫：必须是可迭代的行集合（也容忍外部函数返回 dict）。"""
     if v is UNDEF:
         raise TypeError("output.before: 返回了 undefined（没有值）—— " + _HOOK_HINT)
-    if isinstance(v, (list, tuple, dict)):
+    if _ja(v) or _jo(v):
         return v
     raise TypeError(
         "output.before: 必须返回数组（行集合），得到 %s —— %s" % (_ty(v), _HOOK_HINT))
@@ -2221,19 +2250,19 @@ def _xp(rows, col, pos=None):
     out = []
     ap = out.append
     for r in rows:
-        if type(r) is dict:
+        if _jo(r):
             v = r.get(col)
-            if type(v) is list:
+            if _ja(v):
                 for e in v:
                     c = dict(r)
                     c[col] = e
                     ap(c)
             else:
                 ap(r)
-        elif type(r) is list:
+        elif _ja(r):
             # 位置行：只展开 `col` 那一格，其余字段按位复制
             v = r[pos] if pos is not None and pos < len(r) else r
-            if type(v) is list:
+            if _ja(v):
                 for e in v:
                     c = list(r)
                     if pos is not None and pos < len(c):
@@ -2261,14 +2290,16 @@ def _ty(v):
     t = _TY_MAP.get(type(v))
     if t is not None:
         return t
+    if _ja(v):
+        return "array"
+    if _jo(v):
+        return "object"
     if isinstance(v, bool):
         return "boolean"
     if isinstance(v, (int, float)):
         return "number"
     if isinstance(v, str):
         return "string"
-    if isinstance(v, (list, tuple)):
-        return "array"
     return "object"
 
 
@@ -2349,7 +2380,7 @@ def _zp(*arrays):
         return UNDEF
     cols = []
     for a in arrays:
-        if type(a) is list or type(a) is tuple:
+        if _ja(a):
             cols.append(a)
         else:
             return UNDEF
@@ -2364,9 +2395,9 @@ def _zp(*arrays):
 def _deep(v):
     """`$clone` 的递归体：容器深拷贝，标量原样返回。"""
     t = type(v)
-    if t is dict:
+    if t is dict or isinstance(v, MappingProxyType):
         return {k: _deep(x) for k, x in v.items()}
-    if t is list or t is tuple:
+    if t is list or t is tuple or isinstance(v, FrozenList):
         return [_deep(x) for x in v]
     return v
 
@@ -2374,14 +2405,15 @@ def _deep(v):
 def _cl(v):
     """`$clone(v)`：深拷贝对象/数组；顶层标量按官方语义拒绝（2.2.2 新增）。
     """
-    if type(v) is dict:
+    if _jo(v):
         if _ACC is not None and _HAS_CL and len(v) >= _CL_MIN_DICT:
             r = _ACC.cl(v)
             if r is not None:
                 return r
         return _deep(v)
-    if type(v) is list or type(v) is tuple:
-        if _ACC is not None and _HAS_CL and len(v) >= _CL_MIN_SEQ:
+    if _ja(v):
+        if (_ACC is not None and _HAS_CL and len(v) >= _CL_MIN_SEQ
+                and not isinstance(v, FrozenList)):
             r = _ACC.cl(v)
             if r is not None:
                 return r
