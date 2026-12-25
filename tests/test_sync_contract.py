@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 
 import pytest
 
@@ -375,6 +376,24 @@ def test_report_test_file_table_sum_matches_collection():
     assert not missing and not extra, (
         "§3.1 的测试文件表与磁盘不一致：\n  漏列: %s\n  多列: %s"
         % (missing, extra)
+    )
+
+    # 同一份 collect-only 输出同时提供逐文件的真实计数；不要只校验行和，
+    # 否则两个文件互相错位时合计仍可能恰好相等。
+    collected_by_file = Counter(
+        os.path.basename(nodeid.split("::", 1)[0])
+        for nodeid in _collect_nodeids()
+        if nodeid.split("::", 1)[0].startswith("tests/test_")
+        and nodeid.split("::", 1)[0].endswith(".py")
+    )
+    mismatch = {
+        name: {"report": rows.get(name), "collected": collected_by_file.get(name, 0)}
+        for name in sorted(set(rows) | set(collected_by_file))
+        if rows.get(name) != collected_by_file.get(name, 0)
+    }
+    assert not mismatch, (
+        "§3.1 逐文件 collected 与 collect-only nodeid 计数不一致：%s"
+        % mismatch
     )
 
     got = sum(rows.values())

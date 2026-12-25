@@ -246,14 +246,15 @@ class _Gen:
 
     def __init__(self, schema: dict, cython: bool, inline_optional: bool,
                  trace: bool | None = None, registry=None,
-                 inline_all: bool = False):
+                 mode: str = "debug"):
         self.cython = bool(cython)
         self.inline_optional = bool(inline_optional)
-        # `inline_all`：默认关（debug 态，产物逐字节不变）/ 开（release 态）。
-        # 开时：信任 schema 的声明类型（optional 不再降级）且去掉 `_g` 调试绑定。
+        # release 态信任 schema 声明类型；raw/debug 态保留 helper 保护。
+        # release 模式信任 schema 声明类型（optional 不再降级）且去掉 `_g` 调试绑定。
         # 高阶批量算子（`$map`/`$filter`/`$reduce`/`$sort` 两参形态）与 `$trim`
         # 不参与内联：前者是整段子图重写，后者在产物里拿不到 `_WS_RE`。
-        self.inline_all = bool(inline_all)
+        self.release_mode = mode == "release"
+        self.mode = mode
         # `$name` 用户函数：只有显式传入时才把未在白名单里的
         self.registry = registry
         self.fields: dict = schema["out"]["fields"]
@@ -767,7 +768,7 @@ class _Gen:
                 return hit
         if k == _ir.LIT:
             return self.lit(node[1])
-        if k in (_ir.BIN, _ir.UNARY):
+        if k in (_ir.BIN, _ir.UNARY) and self.mode != "raw":
             # 常量折叠：两侧都是字面量时直接发结果字面量。
             v = self._folded(node)
             if v is not _NOFOLD:
@@ -807,6 +808,13 @@ class _Gen:
             return self._data_var
         if k == _ir.UNARY:
             op = node[1]
+            if self.mode == "raw":
+                v = self.emit(node[2])
+                if op == "not":
+                    return f"_nt({v})"
+                if op == "-":
+                    return f"_neg({v})"
+                return f"_pos({v})"
             if op in ("-", "+") and self._ok_num(node[2]):
                 return f"({op}{self.emit(node[2])})"
             v = self.emit(node[2])
@@ -885,6 +893,8 @@ class _Gen:
     def _cse_plan(self, spec) -> None:
         """把同一表达式里**重复出现的纯函数调用**提升成行级临时量（P1：CSE）。
 """
+        if self.mode == "raw":
+            return
         node = self._expr_node(spec)
         if node is None:
             return
@@ -964,6 +974,11 @@ class _Gen:
 """
         op = node[1]
         a, b = node[2], node[3]
+        if self.mode == "raw" and op not in ("?:", "??"):
+            fn = _OPS.get(op)
+            if fn is None:
+                raise Unsupported(f"codegen 不支持的运算符 {op!r}（列 {node[-1]}）")
+            return f"{fn}({self.emit(a)},{self.emit(b)})"
         if op == "?:":
             # JSONata 2.1.0 `?:`：左侧布尔等价为假（含 undefined）时取右侧。
             return f"(_e if _tru(_e:={self.emit(a)}) else {self.emit(b)})"
@@ -1009,9 +1024,11 @@ class _Gen:
     def raw_mode(self, spec: dict):
         """字段的发射模式：`"num"` / `"str"`（裸运算）或 `None`（走 helper）。
 """
-        if spec.get("optional") and not self.inline_all \
+        if self.mode == "raw":
+            return None
+        if spec.get("optional") and not self.release_mode \
                 and "default" not in spec:
-            # `inline_all` 信任声明类型：不带 default 的 optional 字段也允许
+            # release 信任声明类型：不带 default 的 optional 字段也允许
             # 裸运算（`+`/`&`），不合规输入会抛原生异常，这是使用前提。
             return None
         node = self._expr_node(spec)
@@ -1052,13 +1069,13 @@ class _Gen:
     def _decl_type(self, name: str):
         """已声明字段的**静态类型**；optional / 未声明 → None（不可证安全）。
 
-        `inline_all` 开时 optional 字段也按声明类型算：release 态把 schema 的声明
+        release 模式下 optional 字段也按声明类型算：release 把 schema 的声明
         当作唯一口径，输入不合规由 Python 原生异常暴露，而不是每条路径都留降级。
         """
         spec = self.fields.get(name)
         if not spec:
             return None
-        if spec.get("optional") and not self.inline_all:
+        if spec.get("optional") and not self.release_mode:
             return None
         t = spec.get("type")
         if t not in (None, "any"):
@@ -1606,7 +1623,7 @@ class _Gen:
             return all(self._definite(x) for x in node[1])
         spec = self._decl_of(node)
         if spec is not None:
-            return ((self.inline_all or not spec.get("optional"))
+            return ((self.release_mode or not spec.get("optional"))
                     and spec.get("type") == "list")
         if k == _ir.VAR:
             if node[1] in self._params:
@@ -1688,6 +1705,8 @@ class _Gen:
     def _inline_ok(self, fname: str, args) -> bool:
         """该列函数是否有**语义一致的 Python 内建等价**且实参可证。
 """
+        if self.mode == "raw":
+            return False
         n = len(args)
         if fname == "$length":
             return n == 1 and (self._ok_str(args[0]) or self._is_listy(args[0]))
@@ -2199,6 +2218,8 @@ class _Gen:
     def _higher_inline(self, fname: str, args, lam):
         """尝试把高阶函数展成推导式；不能展则返回 `None`。
 """
+        if self.mode == "raw":
+            return None
         if fname == "$reduce":
             # `$reduce` 的累加形态展成行级 `for` 循环（见 `_reduce_inline`）。
             return self._reduce_inline(args, lam)
@@ -3019,6 +3040,8 @@ class _Gen:
 
         返回与 `cells` 同序的 `"键:值"` 字符串列表。
         """
+        if self.mode == "raw":
+            return [f"{key!r}:{text}" for key, text, _ok in cells]
         counts: dict = {}
         for _key, text, ok in cells:
             if ok:
@@ -3061,6 +3084,8 @@ class _Gen:
 
         返回与 `cells` 同序的 `"键:列表达式"` 字符串列表。
         """
+        if self.mode == "raw":
+            return [f"{key!r}:{text}" for key, text, _ok in cells]
         counts: dict = {}
         for _key, text, ok in cells:
             if ok:
@@ -3694,9 +3719,9 @@ class _Gen:
         # 多出 `_rx=_g['_rx']` 这种死绑定。`_uses_helpers` 仍扫全篇 —— import
         # 行是模块级的，模块级用到 helper 也必须发。
         run_head = src.find("def run(")
-        # `inline_all` 开（release 态）：helper 名直接走模块级 `import *`，
+        # release 模式：helper 名直接走模块级 `import *`，
         # 不再在 `run` 里发 `_g=globals()` 与 `_x=_g['_x']` 这些调试期绑定。
-        binds = ([] if self.inline_all
+        binds = ([] if self.release_mode
                  else self._local_binds(src[run_head:] if run_head >= 0 else src))
         if binds:
             L.insert(def_at, "_g=globals()")
@@ -3785,6 +3810,8 @@ class _Gen:
     def _stream_fold_plan(self):
         """识别「`list` 形状 + `after` 恰好折叠某一列」的窄图样 -> `(helper, K)`。
 """
+        if self.mode == "raw":
+            return None
         if self.shape != "list" or self.trace:
             return None
         parts = self._row_parts
@@ -4005,37 +4032,36 @@ def _check_rfunc_importable(quals) -> None:
 
 def _generate_norm(norm: dict, *, cython: bool = False,
                    inline_optional: bool = True,
-                   inline_all: bool = False,
                    trace: bool | None = None, registry=None,
-                   strict_qualname: bool = True) -> str:
+                   strict_qualname: bool = True,
+                   mode: str = "debug", compile_filename: str = "<dcg-generated>") -> str:
     """已规范化的 schema -> 源码（不再跑 validate；供 build 复用，P0-2）。"""
+    _validate_mode(mode)
     _check_reserved(norm)
     _check_aggregate_shape(norm)
-    g = _Gen(norm, cython, inline_optional, trace, registry,
-             inline_all=inline_all)
+    g = _Gen(norm, cython, inline_optional, trace, registry, mode=mode)
     if strict_qualname:
         _check_rfunc_importable(g.rfuncs)
     src = g.module(schema_sha1(norm))
     if not cython:
-        compile(src, "<dcg-generated>", "exec")   # 唯一一次 compile
+        compile(src, compile_filename, "exec")   # 唯一一次 compile
     return src
 
 
 def generate(schema: dict, *, cython: bool = False,
-             inline_optional: bool = True, inline_all: bool = False,
-             registry=None, strict_qualname: bool = True) -> str:
+             inline_optional: bool = True, registry=None,
+             strict_qualname: bool = True, mode: str = "debug") -> str:
     """规范 schema -> 产物源码。纯函数；纯 Python 模式下只 `compile` 一次。
 
-    `inline_all=False`（默认，debug 态）产物与旧版逐字节相同；`True`（release
-    态）信任 schema 声明类型并去掉 `run` 里的 `_g` 调试绑定。
-    `inline_optional` 与 `inline_all` 是正交开关：前者只选择 optional
-    undefined 守卫的发射形式（`is _U` 或 `is_u(...)`），不会改变 release
-    形态；后者也不会替 caller 改写 `inline_optional`。
+    `mode` 取 `raw`、`debug` 或 `release`：raw 保留 helper 以便定位，debug
+    是默认的保守形态，release 信任 schema 声明类型并去掉 `run` 里的调试绑定。
+    `inline_optional` 只选择 optional undefined 守卫的发射形式，不改变三档模式。
     """
+    _validate_mode(mode)
     return _generate_norm(validate(schema), cython=cython,
                           inline_optional=inline_optional,
-                          inline_all=inline_all, registry=registry,
-                          strict_qualname=strict_qualname)
+                          registry=registry, strict_qualname=strict_qualname,
+                          mode=mode)
 
 
 def specs_of(schema: dict, *, registry=None) -> list:
@@ -4048,6 +4074,11 @@ def specs_of(schema: dict, *, registry=None) -> list:
     g = _Gen(validate(schema), False, True, registry=registry)
     g.module()
     return [dict(s) for s in g.lookups]
+
+
+def _validate_mode(mode: str) -> None:
+    if mode not in ("raw", "debug", "release"):
+        raise ValueError("mode must be 'raw', 'debug', or 'release'")
 
 
 def _runtime_fingerprint() -> str:
@@ -4075,12 +4106,13 @@ def _generator_version() -> str:
 
 
 def build(schema: dict, out_dir: str, *, name: str | None = None,
-          overwrite: bool = False, inline_all: bool = False, registry=None,
+          overwrite: bool = False, registry=None, mode: str = "debug",
           strict_qualname: bool = True) -> dict:
     """落盘 Python、可选 trace 和 manifest；发布前完整生成并暂存全部产物。
 
     各目标文件以单次 replace 发布；多个文件之间不具备文件系统级事务性。
     """
+    _validate_mode(mode)
     norm = validate(schema)
     if name is not None:
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):
@@ -4089,14 +4121,16 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
         norm = dict(norm, name=name)
     mod = norm["name"]
     sha1 = schema_sha1(norm)
-    src = _generate_norm(norm, inline_all=inline_all, registry=registry,
-                         strict_qualname=strict_qualname)
     path = os.path.join(out_dir, "gen", mod + ".py")
+    src = _generate_norm(norm, registry=registry, mode=mode,
+                         compile_filename=path,
+                         strict_qualname=strict_qualname)
     trace_artifact = None
     artifacts = [(path, src)]
     if norm["output"].get("trace"):
         # `trace=true`：正式产物与 trace=false 逐字节相同。
-        tsrc = _generate_norm(norm, trace=True, inline_all=inline_all,
+        tsrc = _generate_norm(norm, trace=True, mode=mode,
+                              compile_filename=os.path.join(out_dir, "gen", mod + ".trace.py"),
                               registry=registry,
                               strict_qualname=strict_qualname)
         trace_artifact = os.path.join(out_dir, "gen", mod + ".trace.py")
@@ -4112,8 +4146,7 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
         "lines": len(src.splitlines()),
         "chars": len(src),
         "cython": False,
-        # 两态产物内容不同，构建参数必须随 manifest 一起自证来源。
-        "inline_all": bool(inline_all),
+        "mode": mode,
     }
     mpath = os.path.join(out_dir, "gen", mod + ".manifest.json")
     manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2,
@@ -4154,17 +4187,15 @@ def _main(argv=None):
     ap.add_argument("schema", help="schema JSON 文件")
     ap.add_argument("-o", "--out", default=".", help="输出根目录（写 <out>/gen/）")
     ap.add_argument("--overwrite", action="store_true")
-    ap.add_argument("--inline-all", action="store_true",
-                    dest="inline_all",
-                    help="release 态：信任 schema 声明类型、去掉 run 内 _g 调试绑定")
+    ap.add_argument("--mode", choices=("raw", "debug", "release"), default="debug")
     ap.add_argument("--stdout", action="store_true", help="只打印源码")
     a = ap.parse_args(argv)
     with open(a.schema, "r", encoding="utf-8") as f:
         schema = json.load(f)
     if a.stdout:
-        print(generate(schema, inline_all=a.inline_all), end="")
+        print(generate(schema, mode=a.mode), end="")
         return 0
-    man = build(schema, a.out, overwrite=a.overwrite, inline_all=a.inline_all)
+    man = build(schema, a.out, overwrite=a.overwrite, mode=a.mode)
     for k in ("name", "schema_sha1", "artifact", "lines", "chars"):
         print(f"{k}: {man[k]}")
     return 0

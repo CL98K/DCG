@@ -432,9 +432,9 @@ JSONata 的函数字面量写作 `function($x){ <表达式> }`，**只能**作 `
 | 取值分派 | const / value / expr / fields |
 | 组装与收尾 | 生成循环体、组装模块（含按需 import 行）、生成返回形态 |
 
-`generate(schema, *, cython=False, inline_optional=True, inline_all=False, registry=None, strict_qualname=True)` 内部**只调用一次 `compile()`**（规则 6，见 `DCG 接口实现细节文档.md` §4.2）。构建期的 qualname 可行性探测不是 `compile()`。`registry` / `strict_qualname` 的语义见 §9.1 与 `DCG 接口实现细节文档.md` §4.1。`inline_all` 是产物形态开关（默认 `False`，与旧产物逐字节相同；`True` 去掉 `run()` 内的 `_g` 调试绑定、并把 optional 字段按声明类型判可证），细节见 `DCG 接口实现细节文档.md` §4.3 与 README §7.4。返回前已证明产物可编译。
+`generate(schema, *, cython=False, inline_optional=True, registry=None, strict_qualname=True, mode='debug')` 内部**只调用一次 `compile()`**（规则 6，见 `DCG 接口实现细节文档.md` §4.2）。构建期的 qualname 可行性探测不是 `compile()`。`registry` / `strict_qualname` 的语义见 §9.1 与 `DCG 接口实现细节文档.md` §4.1。`mode` 支持 `raw`、`debug`、`release`，默认 `debug`；`build(..., mode=...)` 使用相同模式选择，并将模式写入 manifest 的 `mode` 键。返回前已证明产物可编译。
 
-**两种生成模式：可调试 / 完全内联。** 这是同一个编译器的两套产物形态，动机与 native 语言的 debug / release 构建一致：默认形态（`inline_all=False`）优先**可调试**——产物里保留 `_g=globals()` 与 helper 局部绑定，算子尽量落到 helper，语义防护（`undefined` 传播、类型校验）完整，出错时堆栈与源码逐行对得上；`inline_all=True` 优先**跑得快、产物短**——不发 `_g` 与绑定行，声明类型可证的算子展开成原生表达式，代价是信任 schema 声明，数据违约时由 Python 原生异常暴露。两种模式共享同一份 IR 与同一套九条形态规则，差异只在 `_Gen` 的一个布尔开关上，不构成第二套代码路径。
+**三档生成模式：raw / debug / release。** 这是同一编译器针对产物诊断与发布信任边界提供的三种形态，入口为 `generate(..., mode='debug')` 与 `build(..., mode='debug')`。`raw` 保留 helper 以便定位；`debug` 是默认的保守形态，保留 helper 保护和调试绑定；`release` 信任 schema 声明类型，不发 `run()` 内的 `_g=globals()` 与 helper 局部绑定，且 optional 字段也按声明类型判可证，产物更偏向原生表达式。release 下数据违约可能暴露 Python 原生异常；三档共享同一份 IR 与九条形态规则。manifest 只记录所选 `mode`，不再记录旧布尔开关。
 
 ### 7.2 九条形态规则
 
@@ -551,7 +551,7 @@ def _ad(a, b):
 
 * 收益很小且与 Python 版本强相关：CPython 3.13 的 `LOAD_GLOBAL` 已有内联缓存，实测每次调用只差 8.2 ns（74.0 → 65.8 ns），所以每行只有 1–3 次 helper 调用时端到端只有 1% 上下（`hires_filter` 1.008×、`optwide_hit` 0.993×、10 个 helper 的合成行 1.014×），落在测量噪声内；helper 越密集的表达式收益越大。
 * 这条**不改任何语义**，只是换个查找路径；与策略一/二/四互不冲突。
-* 这一层可以整体关掉：`generate(..., inline_all=True)`（=`build(..., inline_all=True)` / CLI `--inline-all`）是 release 形态，不发 `_g=globals()` 与这些局部绑定，helper 名直接走模块全局。默认 `False` 时产物逐字节不变。
+* 这一层在 `mode='release'` 下不发 `_g=globals()` 与这些局部绑定，helper 名直接走模块全局；默认 `mode='debug'` 保留调试绑定。性能数值仍引用已标 CI 的 run `47855774059`；本轮没有新 CI 性能读数，不据此更新倍数或宣称性能变化。
 
 **策略三补充二：列直写档（2.6.0）** 问题出在 `dict` 形状且字段间存在行内裸名互引的时候（`expr` 里出现同行的另一个字段名）：编译期必须让同行的中间结果彼此可见，每列就不能各自跑一遍推导式，旧做法是先把每行包成行容器 `_o`，再对每列做一次 `[r[i] for r in _o]` 转置——15 列就是 1 趟行循环加 15 趟转置，每行还要先建一个 15 元素的临时 list。这一档把转置整个省掉。
 

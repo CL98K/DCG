@@ -1,15 +1,15 @@
-"""`inline_all` 开关（完全内联 / release 形态）的产物级回归。
+"""三档 `mode`（raw/debug/release）的产物级回归。
 
 ## 这个文件守什么
 
-`generate(..., inline_all=True)` 与默认态的差别是**产物源码**，所以每条都要
+三个 mode 之间的差别是**产物源码**，所以每条都要
 「形态断言」+「结果等价断言」两半：只看结果，改动被回退时测试仍然绿；只看
 形态，形态改了但算错也发现不了。
 
 三件必须钉死的事：
 
-1. **默认态逐字节不变**（`inline_all=False` 是默认值，也是既有产物的唯一
-   承诺）。用同一 schema 生成两遍，字节必须完全一致。
+1. **debug 是默认态**。用同一 schema 以默认参数和 `mode="debug"` 生成两遍，
+   字节必须完全一致。
 2. **开启态去掉调试绑定**。默认态产物有 `_g=globals()` 和每行若干
    ` _x=_g['_x']` 局部绑定（`dcg/codegen.py` 的 `_local_binds`），这是
    「可调试」形态的唯一可见标志；开启态必须一个都不剩。这里配了负控：
@@ -38,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import dcg  # noqa: E402
+from dcg import codegen as cg  # noqa: E402
 from dcg import runtime as rt  # noqa: E402
 
 
@@ -84,8 +85,71 @@ ROWS = [
 ]
 
 
-def _gen(inline_all):
-    return dcg.generate(_schema(FIELDS), inline_all=inline_all)
+def _gen(mode="debug"):
+    return dcg.generate(_schema(FIELDS), mode=mode)
+
+
+class TestGenerationModes:
+    """三档 mode 契约：raw 保守、debug 默认、release 优化。"""
+
+    def test_default_is_debug_and_release_is_distinct_mode(self):
+        sch = _schema(FIELDS)
+        assert dcg.generate(sch) == dcg.generate(sch, mode="debug")
+        assert dcg.generate(sch, mode="release") != dcg.generate(sch, mode="debug")
+
+    def test_raw_preserves_helpers_while_debug_inlines_safe_calls(self):
+        sch = _schema({
+            "name": {"type": "str", "value": "$.name"},
+            "ln": {"type": "int64", "expr": "$length($.name)"},
+        })
+        raw = dcg.generate(sch, mode="raw")
+        debug = dcg.generate(sch, mode="debug")
+        assert "_g=globals()" in raw
+        assert "_ln(_name)" in raw
+        assert "len(_name)" not in raw
+        assert "len(_name)" in debug
+
+        rows = [{"name": "Ada"}, {"name": "李"}]
+        assert _run(raw, rows) == _run(debug, rows)
+
+    def test_raw_keeps_operator_helpers_and_disables_cross_field_sharing(self):
+        sch = _schema({
+            "a": {"type": "int64", "value": "$.a"},
+            "b": {"type": "int64", "expr": "$.a + 1"},
+            "c": {"type": "int64", "expr": "$.a + 1"},
+        }, shape="rows")
+        raw = dcg.generate(sch, mode="raw")
+        debug = dcg.generate(sch, mode="debug")
+
+        assert "_ad(" in raw
+        assert "(_f0:=" not in raw
+        assert "_f0" not in raw
+        assert "_ad(" not in debug
+        assert _run(raw, [{"a": 2}]) == _run(debug, [{"a": 2}])
+
+    def test_raw_does_not_fold_constant_arithmetic(self):
+        sch = _schema({"v": {"type": "int64", "expr": "1 + 2"}})
+        raw = dcg.generate(sch, mode="raw")
+        debug = dcg.generate(sch, mode="debug")
+        assert "_ad(1,2)" in raw
+        assert "_ad(1,2)" not in debug
+        assert _run(raw, [{}]) == _run(debug, [{}])
+
+    @pytest.mark.parametrize("bad", ["", "fast", "RAW", None])
+    def test_unknown_mode_rejected(self, bad):
+        with pytest.raises(ValueError, match="mode must be"):
+            dcg.generate({"not": "a schema"}, mode=bad)
+        with pytest.raises(ValueError, match="mode must be"):
+            cg.build({"not": "a schema"}, ".", mode=bad)
+
+    def test_cli_mode_selects_manifest_mode(self, tmp_path, capsys):
+        schema_path = tmp_path / "mode.json"
+        schema_path.write_text(json.dumps(_schema(FIELDS)), encoding="utf-8")
+        out = tmp_path / "out"
+        assert cg._main([str(schema_path), "-o", str(out), "--mode", "raw"]) == 0
+        capsys.readouterr()
+        with open(out / "gen" / "ia.manifest.json", encoding="utf-8") as f:
+            assert json.load(f)["mode"] == "raw"
 
 
 # --------------------------------------------------------------------------
@@ -93,19 +157,19 @@ def _gen(inline_all):
 # --------------------------------------------------------------------------
 
 
-class TestDefaultOffIsByteIdentical:
+class TestDefaultDebugIsByteIdentical:
     def test_default_equals_explicit_false(self):
-        """`inline_all` 默认 False；不传与显式传 False 必须字节相同。"""
+        """默认 mode=debug；不传与显式 mode=debug 必须字节相同。"""
         s = _schema(FIELDS)
-        assert dcg.generate(s) == dcg.generate(s, inline_all=False)
+        assert dcg.generate(s) == dcg.generate(s, mode="debug")
 
     def test_off_and_on_differ(self):
         """负控的一半：两态源码不同（否则下面所有形态断言都不成立）。"""
-        assert _gen(False) != _gen(True)
+        assert _gen("debug") != _gen("release")
 
     def test_off_is_the_documented_debug_form(self):
         """默认态必须仍是「可调试」形态：有 `_g=globals()` 与逐行绑定。"""
-        off = _gen(False)
+        off = _gen("debug")
         assert "_g=globals()" in off
         assert "=_g['" in off
 
@@ -117,25 +181,25 @@ class TestDefaultOffIsByteIdentical:
 
 class TestNoDebugBindsWhenOn:
     def test_no_globals_alias(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "_g=globals()" not in on
         assert "_g[" not in on
 
     def test_no_per_name_binds(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "=_g['" not in on
         # helper 仍被直接按名调用，说明删的是「别名」不是「调用」。
         assert "_sm(_xs)" in on or "_sm(" in on
 
     def test_negative_control_same_assertions_hold_in_off(self):
         """负控：把同一批断言套到默认态上必须为假 —— 证明它们不是恒真。"""
-        off = _gen(False)
+        off = _gen("debug")
         assert "_g=globals()" in off
         assert "=_g['" in off
 
 
 # --------------------------------------------------------------------------
-# 2a. `inline_all` 与 `inline_optional` 正交
+# 2a. mode 与 `inline_optional` 正交
 # --------------------------------------------------------------------------
 
 
@@ -146,10 +210,10 @@ class TestInlineSwitchesAreOrthogonal:
             "opt": {"type": "str", "value": "$.opt", "optional": True},
             "up": {"type": "str", "expr": "$uppercase($.opt)"},
         })
-        src = dcg.generate(sch, inline_all=True, inline_optional=False)
+        src = dcg.generate(sch, mode="release", inline_optional=False)
         guard_lines = [line for line in src.splitlines() if "None if" in line]
 
-        # `inline_all` 的 release 形态仍去掉调试绑定；守卫形式则由
+        # release 形态去掉调试绑定；守卫形式则由
         # `inline_optional` 独立决定，不能因为 release 而改成 `is _U`。
         assert "_g=globals()" not in src
         assert any("is_u(" in line for line in guard_lines)
@@ -158,7 +222,7 @@ class TestInlineSwitchesAreOrthogonal:
         # 形态不同但在合规输入上仍应得到同一结果。
         row = [{"opt": "Ada"}]
         assert _run(src, row) == _run(
-            dcg.generate(sch, inline_all=True, inline_optional=True), row
+            dcg.generate(sch, mode="release", inline_optional=True), row
         )
 
 
@@ -169,13 +233,13 @@ class TestInlineSwitchesAreOrthogonal:
 
 class TestOperatorsInlined:
     def test_uppercase_lowercase(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "_name.upper()" in on
         assert "_name.lower()" in on
         assert "_up(" not in on
 
     def test_length_and_abs(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "len(_name)" in on
         assert "abs(_v)" in on
         assert "_ln(" not in on
@@ -185,7 +249,7 @@ class TestOperatorsInlined:
         """两态真正的分界点是 **optional** 字段（声明类型本身已足以内联）。
 
         `name` 声明了 `str`，默认态也会发 `_name.upper()`；只有「可选 + 无
-        default」这类证不出来的字段，默认态才退回 helper，而 `inline_all`
+        default」这类证不出来的字段，默认态才退回 helper，而 release
         按声明类型信任它。这条用例钉住这个差异，避免有人把开关理解成
         「无条件把所有算子都展开」。
         """
@@ -194,7 +258,7 @@ class TestOperatorsInlined:
             "up": {"type": "str", "expr": "$uppercase($.opt)"},
         })
         off = dcg.generate(sch)
-        on = dcg.generate(sch, inline_all=True)
+        on = dcg.generate(sch, mode="release")
         assert "_up(_opt)" in off
         assert "_opt.upper()" in on
         assert "_up(_opt)" not in on
@@ -215,14 +279,14 @@ class TestHelpersArePreserved:
         ("_ex(_name)", "$exists 无内联规则"),
     ])
     def test_helper_kept(self, pat, why):
-        on = _gen(True)
+        on = _gen("release")
         assert pat in on, f"{pat} 在完全内联态被丢掉了：{why}"
 
     def test_helper_alias_lines_are_what_we_removed(self):
         """删的是 ` _sm=_g['_sm']` 这类别名行，不是 helper 调用本身。"""
-        off = _gen(False)
+        off = _gen("debug")
         assert " _sm=_g['_sm']" in off
-        assert " _sm=_g['_sm']" not in _gen(True)
+        assert " _sm=_g['_sm']" not in _gen("release")
 
 
 # --------------------------------------------------------------------------
@@ -232,7 +296,7 @@ class TestHelpersArePreserved:
 
 class TestRuntimeEquivalence:
     def test_results_identical_on_compliant_rows(self):
-        off, on = _gen(False), _gen(True)
+        off, on = _gen("debug"), _gen("release")
         got_off, got_on = _run(off, ROWS), _run(on, ROWS)
         assert got_on == got_off
         # 再钉一次「结果确实算出来了」，避免两边都空/都 None 也算相等。
@@ -242,13 +306,13 @@ class TestRuntimeEquivalence:
 
     def test_float_string_representation_matches(self):
         """`$string(float)` 两态都给 `_S` 口径（`2.0` → `'2'`）。"""
-        got_on = _run(_gen(True), ROWS)
-        got_off = _run(_gen(False), ROWS)
+        got_on = _run(_gen("release"), ROWS)
+        got_off = _run(_gen("debug"), ROWS)
         assert got_on[0][-2] == got_off[0][-2] == "2"
         assert got_on[1][-2] == "0.333333333333333"
 
     def test_int_string_still_plain_str(self):
-        got_on = _run(_gen(True), ROWS)
+        got_on = _run(_gen("release"), ROWS)
         assert got_on[0][-1] == "3"
         assert got_on[2][-1] == "-7"
 
@@ -271,7 +335,7 @@ class TestSchemaTrustCost:
         assert off[0][0] is None
         assert rt.is_u(off[0][1])
         with pytest.raises(AttributeError):
-            _run(dcg.generate(sch, inline_all=True), row)
+            _run(dcg.generate(sch, mode="release"), row)
 
     def test_non_numeric_raises_in_on(self):
         """`abs` 对 `_U` / `None` 在默认态返回 undefined，开启态直接抛。"""
@@ -283,7 +347,7 @@ class TestSchemaTrustCost:
         off = _run(dcg.generate(sch), row)
         assert rt.is_u(off[0][1])
         with pytest.raises(TypeError):
-            _run(dcg.generate(sch, inline_all=True), row)
+            _run(dcg.generate(sch, mode="release"), row)
 
 
 # --------------------------------------------------------------------------
@@ -300,13 +364,12 @@ class TestBuildManifest:
         "up": {"type": "str", "expr": "$uppercase($.opt)"},
     }
 
-    def test_manifest_records_flag_and_artifact_differs(self, tmp_path):
+    def test_manifest_records_mode_and_artifact_differs(self, tmp_path):
         sch = _schema(self.BUILD_FIELDS)
         off_m = dcg.build(sch, str(tmp_path / "off"), name="ia_off")
-        on_m = dcg.build(sch, str(tmp_path / "on"), name="ia_on",
-                         inline_all=True)
-        assert off_m["inline_all"] is False
-        assert on_m["inline_all"] is True
+        on_m = dcg.build(sch, str(tmp_path / "on"), name="ia_on", mode="release")
+        assert off_m["mode"] == "debug"
+        assert on_m["mode"] == "release"
         # 同一 schema 的两态产物必须不同，且 sha256 也不同 —— 否则 manifest
         # 里的自证字段毫无意义。
         assert off_m["artifact_sha256"] != on_m["artifact_sha256"]
@@ -314,16 +377,28 @@ class TestBuildManifest:
 
     def test_manifest_json_on_disk_matches(self, tmp_path):
         sch = _schema(self.BUILD_FIELDS)
-        m = dcg.build(sch, str(tmp_path), name="ia_disk", inline_all=True)
+        m = dcg.build(sch, str(tmp_path), name="ia_disk", mode="release")
         path = os.path.join(str(tmp_path), "gen", "ia_disk.manifest.json")
         with open(path, "r", encoding="utf-8") as f:
             disk = json.load(f)
-        assert disk["inline_all"] is True
+        assert disk["mode"] == "release"
         assert disk["artifact"] == m["artifact"]
         assert disk["artifact_sha256"] == m["artifact_sha256"]
         # 落盘产物本身必须是开启态（无 `_g=globals()`），别只信 manifest。
         with open(m["artifact"], "r", encoding="utf-8") as f:
             assert "_g=globals()" not in f.read()
+
+    @pytest.mark.parametrize("mode", ["raw", "debug", "release"])
+    def test_manifest_records_mode_and_shape(self, tmp_path, mode):
+        sch = _schema(self.BUILD_FIELDS)
+        m = dcg.build(sch, str(tmp_path), name="mode_" + mode, mode=mode)
+        assert m["mode"] == mode
+        with open(m["artifact"], "r", encoding="utf-8") as f:
+            src = f.read()
+        if mode == "release":
+            assert "_g=globals()" not in src
+        else:
+            assert "_g=globals()" in src
 
 
 # --------------------------------------------------------------------------
@@ -342,16 +417,16 @@ class TestStringOnlyIntInlines:
         assert rt._S(7) == str(7) == "7"
 
     def test_int_field_emits_str(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "str(_v)" in on
 
     def test_float_field_emits_helper(self):
-        on = _gen(True)
+        on = _gen("release")
         assert "_S(_f)" in on
         assert "str(_f)" not in on
 
     def test_boolean_arg_falls_back(self):
         sch = _schema({"flag": {"type": "bool", "value": "$.flag"},
                        "st": {"type": "str", "expr": "$string($.flag)"}})
-        on = dcg.generate(sch, inline_all=True)
+        on = dcg.generate(sch, mode="release")
         assert "_S(" in on and "str(" not in on.split("def run(")[1]

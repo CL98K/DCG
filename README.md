@@ -31,7 +31,7 @@
   - [7.1 公开 API](#71-公开-api)
   - [7.2 目录结构](#72-目录结构)
   - [7.3 分发形态](#73-分发形态py3-none-any-的-wheel-里为什么躺着-4-个平台二进制)
-  - [7.4 完全内联模式（release 形态）](#74-完全内联模式release-形态)
+  - [7.4 三档生成模式（raw/debug/release）](#74-三档生成模式rawdebugrelease)
 - [8. 验证结果与剩余边界](#8-验证结果与剩余边界)
 - [附录 A：逐项样例](#附录-a逐项样例每个特性每个取值各一份)
 
@@ -74,7 +74,7 @@ def run(_d,tables=None):
  return _o
 
 [['A-1', 2, 3.5, 7.0], ['B-2', 1, 10.0, 10.0]]
-manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.3.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'inline_all': False}
+manifest: {'name': 'order', 'schema_sha1': '91d4ef0d42a092bc633067e25552b424c2b9f814', 'artifact': 'build\\gen\\order.py', 'trace_artifact': None, 'artifact_sha256': 'e4b9c1202f718d01ecb045ffe8e856aef7bd47a82128b9060c3e21df4dc69ce1', 'generator_version': '2.6.3.g1', 'runtime_helper_hash': '8c48af29ca17ee1c', 'lines': 8, 'chars': 130, 'cython': False, 'mode': 'debug'}
 ```
 
 产物无条件把 `append` 绑到 `_c`（method hoisting，契约 §4.2 规则 2「零恒等赋值」的唯一豁免），所以循环里写 `_c(row)`。
@@ -1326,8 +1326,8 @@ dcg.__all__ == ["validate", "SchemaError", "generate", "build", "gen_name",
 | --- | --- |
 | `validate(schema)` | 校验 + 规范化（返回深拷贝；路径转 tuple、`output` 补默认值） |
 | `SchemaError` | `ValueError` 子类，带 `.path` / `.msg`，`str(e)` = `"<path>: <msg>"` |
-| `generate(schema, *, cython=False, inline_optional=True, inline_all=False, registry=None, strict_qualname=True)` | 返回产物源码；`cython=True` 时同源 + `cdef object` 行（实测无稳定加速，验收报告 §5.4）；`inline_all=True` 时发 release 形态（不发行首 `_g=globals()` 与局部绑定、optional 字段也按声明类型判可证，见 [§7.4](#74-完全内联模式release-形态)）；传 `registry=Registry` 才把 `$myfn` 发成 `_x(...)` 惰性分派；`strict_qualname=False` 关闭构建期 qualname 可导入性探测 |
-| `build(schema, out_dir, *, name=None, overwrite=False, inline_all=False, registry=None, strict_qualname=True)` | 落盘 `out_dir/gen/<name>.py`，返回 manifest；`inline_all` / `registry` / `strict_qualname` 与 `generate()` 同义，manifest 的 `inline_all` 键记录当次取值（`False` 时产物与旧版逐字节相同） |
+| `generate(schema, *, cython=False, inline_optional=True, registry=None, mode="debug", strict_qualname=True)` | 返回产物源码；`mode` 可取 `raw` / `debug` / `release`（详见 [§7.4](#74-三档生成模式rawdebugrelease)）；`cython=True` 时同源 + `cdef object` 行（实测无稳定加速，验收报告 §5.4）；传 `registry=Registry` 才把 `$myfn` 发成 `_x(...)` 惰性分派；`strict_qualname=False` 关闭构建期 qualname 可导入性探测 |
+| `build(schema, out_dir, *, name=None, overwrite=False, registry=None, mode="debug", strict_qualname=True)` | 落盘 `out_dir/gen/<name>.py`，返回 manifest；`mode` / `registry` / `strict_qualname` 与 `generate()` 同义，manifest 记录规范化后的 `mode` |
 | `gen_name(schema)` | 产物名 = `schema["name"]`（无随机） |
 | `compile_expr(src, *, loc_base=(1,1), registry=None)` | JSONata/反引号 → IR（纯函数） |
 | `Unsupported` | 拒编译异常，`str()` 形如 `第 12 列: $sum 不可逐行编译（…）` |
@@ -1387,19 +1387,46 @@ from dcg.runtime import *      # 产物第一行
 
 **「同源」不等于「字节相同」**：同一份源码、同一台机器、同一个 `rustc`（1.99.1）连续两次 `cargo build --release`，2026-11-22 实测 `_accel.dll` 两次都是 348,160 B，`sha256` 却差 24 字节——差异只在 PE 头（`TimeDateStamp` 与 Rich header），代码段一致。所以 CI 不再用「字节相等」当同源判据：字节不一致降级为 informational warning（打印 `fresh=` / `shipped=` 两个哈希供人核对），清单（`BUILD_INFO.json` 的源码指纹或产物 sha256）对不上才是硬失败。要判断某个入库件是否由当前源码构建，跑 `python build_accel.py --check`，不要拿 `git show HEAD:… | sha256sum` 和一次本地构建的哈希直接对拍。
 
-### 7.4 完全内联模式（release 形态）
+### 7.4 三档生成模式（raw/debug/release）
 
-`inline_all` 是 `generate()` / `build()` 的第三个产物形态开关（keyword-only，默认 `False`）。它只改产物**形态**，不改任何 JSONata 语义：默认形态好调试（helper 调用一行一行对上语义），`inline_all=True` 的形态好跑（少一次查找、少一次调用）。
+`generate()` / `build()` 现在提供 keyword-only 的 `mode`：`"raw"`、`"debug"`（默认）和 `"release"`。
+它们按调试可读性与运行时优化程度依次递增：
+
+| mode | 定位 | 产物形态 |
+| --- | --- | --- |
+| `raw` | 调试优先、最保守 | 保留运算/函数 helper 调用；关闭常量折叠、表达式 CSE、跨字段共享、高阶推导式和 stream-fold，便于逐步追踪 |
+| `debug` | 默认保守 | 保留 `_g=globals()`/局部 helper 绑定；对可证明安全的表达式做既有内联 |
+| `release` | 高度优化 | 去掉运行时调试绑定，并信任 schema 声明类型（包括 optional） |
+
+```python
+generate(schema)                         # mode="debug"
+generate(schema, mode="raw")             # 调试/定位问题
+generate(schema, mode="release")         # 发布形态
+build(schema, out_dir, mode="release")   # manifest["mode"] == "release"
+python -m dcg.build schema.json -o out --mode release
+```
+
+`mode="raw"` 会保留运算和函数 helper，即使它们有可证明的 Python 等价式；也不做常量折叠或跨字段表达式共享。路径读取、容器构造和必要的安全守卫仍会按语义发射，并非未经编译的原始 IR。raw 与 `debug` 的运行结果应保持一致，但源码更接近运行时 helper 路径。`release` 需要输入遵守 schema 声明，否则裸运算可能抛出 Python 原生异常。
+
+#### 三档模式的产物差异
+
+默认 `mode="debug"`；需要发布优化时显式选择 `mode="release"`。manifest 记录规范化后的 `mode`，便于审计构建来源。
+
+CLI 使用 `--mode {raw,debug,release}`。
+
+下面对三档模式的详细产物差异作对照：
+
+模式只改产物**形态**，不改任何 JSONata 语义：debug 形态好调试（helper 调用一行一行对上语义），release 形态好跑（少一次查找、少一次调用）。
 
 ```text
-generate(schema, inline_all=True)          # 拿源码
-build(schema, out_dir, inline_all=True)    # 落盘 + manifest["inline_all"] == True
-python -m dcg.build schema.json -o out --inline-all    # CLI
+generate(schema, mode="release")         # 拿源码
+build(schema, out_dir, mode="release")    # 落盘 + manifest["mode"] == "release"
+python -m dcg.build schema.json -o out --mode release  # CLI
 ```
 
 **开与不开的产物差异**（同一个 schema）：
 
-| 位置 | `inline_all=False`（默认） | `inline_all=True` |
+| 位置 | `mode="debug"`（默认） | `mode="release"` |
 | --- | --- | --- |
 | helper 局部绑定 | 行首 `_g=globals()` + 每个用到的 helper 各绑一次（`_gt=_g['_gt']`），之后走 `LOAD_FAST` | **整段不发**：`run()` 里第一次出现就是 `_gt(...)`，走模块全局 |
 | 类型可证的算子 | 裸运算符 / 内建（`a+b`、`s.upper()`） | 同左——往内联方向更激进的是 optional 字段（下行），必填字段这一层与开关无关 |
@@ -1410,19 +1437,19 @@ python -m dcg.build schema.json -o out --inline-all    # CLI
 | `$trim` | helper `_tm` | 同左——`_WS_RE` 不在 `runtime.__all__`，且 `" ".join(s.split())` 与 `_tm` 不等价（`'　a　b'` 这类全角空白），所以永不内联 |
 | `$map` / `$filter` / `$reduce` / `$each` / `$sift` / `$sort`（带比较器）等高阶 | 回调 / helper | 不变（推导式优化与开关正交） |
 
-**两个开关彼此正交**：`inline_all` 只切换 debug/release 产物形态（并在
+**模式与 `inline_optional` 彼此正交**：`mode` 只切换 raw/debug/release 产物形态（并在
 release 中信任声明类型），`inline_optional` 只决定 optional 的 undefined 守卫
-发成 `is _U` 还是 `is_u(...)`。因此 `generate(..., inline_all=True,
+发成 `is _U` 还是 `is_u(...)`。因此 `generate(..., mode="release",
 inline_optional=False)` 仍是无 `_g` 的 release 产物，但保留 `is_u(...)` 守卫；
-`inline_all` 不会偷偷改写 caller 传入的 `inline_optional`。`build()` 和 CLI
-目前只暴露 `inline_all`（CLI 只有 `--inline-all`），不能通过它们单独切换
+`mode` 不会偷偷改写 caller 传入的 `inline_optional`。`build()` 和 CLI
+支持 `mode`（CLI 为 `--mode {raw,debug,release}`），不能通过它们单独切换
 `inline_optional`；需要该守卫选择时请直接调用 `generate()`。
 
-**前置条件（必须说清楚）**：release 形态信任 schema 里声明的 `type`，**包括 optional 字段的声明**。声明 `type:"int64"` 的列里真的出现 `"abc"` 时，裸内建会抛 Python 原生异常（`math.floor("abc")` → `TypeError`）；声明 `type:"str"` 的 optional 字段为空时，`s.upper()` 抛 `AttributeError`。而 helper 形态在这两种情况下都返回 `undefined`。也就是说**默认形态永远安全，`inline_all=True` 要求数据守约**。要严格守住 undefined 语义，就别开这个开关；把可能违约的字段声明成 `any` 可以救回一部分（`any` 照旧走 helper），但声明 `optional` 不再能当挡箭牌。
+**前置条件（必须说清楚）**：release 形态信任 schema 里声明的 `type`，**包括 optional 字段的声明**。声明 `type:"int64"` 的列里真的出现 `"abc"` 时，裸内建会抛 Python 原生异常（`math.floor("abc")` → `TypeError`）；声明 `type:"str"` 的 optional 字段为空时，`s.upper()` 抛 `AttributeError`。而 helper 形态在这两种情况下都返回 `undefined`。也就是说**debug 形态永远安全，release 要求数据守约**。要严格守住 undefined 语义，请使用 `mode="debug"`；把可能违约的字段声明成 `any` 可以救回一部分（`any` 照旧走 helper），但声明 `optional` 不再能当挡箭牌。
 
 **收益方向**：省掉的是 `_g` 那一行和行首绑定语句——属于「产物更短、启动更快、每行少几条语句」。量级参考 [DCG 接口实现细节文档.md](<DCG 接口实现细节文档.md>) §4.2 的 helper 局部绑定实测（CPython 3.13 每次调用约 8.2 ns，74.0 → 65.8 ns），端到端约 1%，落在噪声内；因此本节**不给新性能数字**，端到端口径仍以 `evidence/perf_protocol.json` 与验收报告 §5 为准。
 
-**兼容承诺**：默认 `False`，因此**现有产物逐字节不变**（`False` 时产物文本与旧版完全相同），manifest 只多一个 `inline_all` 字段、其余字段不变；升级不需要改任何调用点。唯一例外是同批修掉的 `$string` 缺陷（见 §2.7）：`type:"float64"` 字段上的 `$string` 旧产出发裸 `str(x)`（`2.0` → `'2.0'`），修后发 `_S(x)`（`2.0` → `'2'`，与 JSONata 语义一致）——这是**修 bug**，不是开关带来的形态变化；仓库内四份样例产物都不含 `$string`，因此入库产物文件本身不变。`build()` 的 `inline_all` 与 `generate()` 同名同义，CLI 是 `--inline-all`。
+**兼容承诺**：默认 `mode="debug"`，因此**现有产物逐字节不变**（默认 debug 时产物文本与旧版完全相同），manifest 记录 `mode`；升级后调用点只需在需要发布优化时显式选择 `mode="release"`。唯一例外是同批修掉的 `$string` 缺陷（见 §2.7）：`type:"float64"` 字段上的 `$string` 旧产出发裸 `str(x)`（`2.0` → `'2.0'`），修后发 `_S(x)`（`2.0` → `'2'`，与 JSONata 语义一致）——这是**修 bug**，不是开关带来的形态变化；仓库内四份样例产物都不含 `$string`，因此入库产物文件本身不变。`build()` 的 `mode` 与 `generate()` 同名同义，CLI 支持 `--mode`。
 
 ## 8. 验证结果与剩余边界
 
@@ -1935,7 +1962,7 @@ def run(_d,tables=None):
 
 ### A.9 `generate()` 的三个关键字参数
 
-`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 0.98×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。`inline_all=True`：发 release 形态——不发行首 `_g=globals()` 与 helper 局部绑定，并把 optional 字段也按声明的 `type` 判可证（裸运算/内建调用因此多出来）；它只改产物形态、不改语义，但要求运行期数据遵守 schema 声明的 `type`（详见 [§7.4](#74-完全内联模式release-形态)）。默认 `False`，此时产物与旧版逐字节相同。三者签名见 §7.1。
+`cython=True`：产物多出 `cdef object` 声明，剥掉这些行后与纯 Python 产物**逐字节相同**，编译成 C 扩展后无可测量稳定加速（中位数 0.98×，仅行容器负载约 1.4×，见验收报告 §5.4）。`inline_optional=False`：optional 守卫写成 `is_u(...)` 调用，而不是 `is _U`。`mode="release"`：发 release 形态——不发行首 `_g=globals()` 与 helper 局部绑定，并把 optional 字段也按声明的 `type` 判可证（裸运算/内建调用因此多出来）；它只改产物形态、不改语义，但要求运行期数据遵守 schema 声明的 `type`（详见 [§7.4](#74-三档生成模式rawdebugrelease)）。默认 `mode="debug"`，此时产物与旧版逐字节相同。三者签名见 §7.1。
 
 ```python
 # dcg: DOC_CYTHON

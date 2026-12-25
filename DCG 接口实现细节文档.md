@@ -427,8 +427,8 @@ class Registry:
 
 | 符号 | 签名 | 说明 |
 |---|---|---|
-| `generate` | `generate(schema: dict, *, cython: bool = False, inline_optional: bool = True, inline_all: bool = False, registry=None, strict_qualname: bool = True) -> str` | schema → 完整模块源码；确定性；内部只调用一次 `compile()`；返回前验证可编译；`registry` 传 `Registry` 实例才把 `$myfn` 发成 `_x(...)`，`strict_qualname` 控制构建期 qualname 可导入性探测；`inline_all` 见 §4.3 |
-| `build` | `build(schema, out_dir, *, name=None, overwrite=False, inline_all=False, registry=None, strict_qualname=True) -> dict` | 写 `<out_dir>/gen/<name>.py` 与并排的 `<name>.manifest.json`；目标存在且内容不同 + `overwrite=False` → `SchemaError`；返回 manifest（见下表同名键）。`inline_all` 与 `generate()` 同名同义，取值写进 manifest 的 `inline_all` 键 |
+| `generate` | `generate(schema: dict, *, cython: bool = False, inline_optional: bool = True, registry=None, strict_qualname: bool = True, mode: str = "debug") -> str` | schema → 完整模块源码；确定性；内部只调用一次 `compile()`；返回前验证可编译；`registry` 传 `Registry` 实例才把 `$myfn` 发成 `_x(...)`，`strict_qualname` 控制构建期 qualname 可导入性探测；`mode` 取 `raw` / `debug` / `release`，见 §4.3 |
+| `build` | `build(schema: dict, out_dir: str, *, name: str | None = None, overwrite: bool = False, registry=None, mode: str = "debug", strict_qualname: bool = True) -> dict` | 写 `<out_dir>/gen/<name>.py` 与并排的 `<name>.manifest.json`；目标存在且内容不同 + `overwrite=False` → `SchemaError`；返回 manifest（见下表同名键）；`mode` 取 `raw` / `debug` / `release` |
 
 **manifest 键（三份文档共用同一张表；`build()` 返回值与并排 `.manifest.json` 逐字相同）**：
 
@@ -442,8 +442,8 @@ class Registry:
 | `generator_version` | 生成器版本 `<dcg.__version__>.g1`；版本变了意味着产物语义可能变，旧产物要重新生成 |
 | `runtime_helper_hash` | `dcg.runtime` 的 helper 指纹：把 `SOURCE` 按名字排序后，逐条以 `名字` + `\0` + `源码` + `\1` **流式喂进同一条 sha1**，取前 16 位十六进制。不是逐条各算 sha1 再拼；参与指纹的只有 `SOURCE`（键集恒等于 `HELPERS`），`set(__all__) - set(SOURCE)` 的 10 个名字（`CLOCK`/`HELPERS`/`RANDOM`/`SOURCE`/`SOURCE_NEEDS_MATH`/`SOURCE_PRELUDE`/`UNDEF`/`UNDEFINED_SEMANTICS`/`_U`/`_cmp_ok`）不参与。产物实际执行的是运行期 helper，这个值变了就说明语义来源变了 |
 | `lines` / `chars` | 产物行数 / 字符数（**报告项，不是门禁**） |
-| `cython` | **恒为 `False`**：`build()` 没有 `cython` 参数（签名是 `build(schema, out_dir, *, name=None, overwrite=False, inline_all=False, registry=None, strict_qualname=True)`），manifest 里这个键硬编码写死 `False`。Cython 产物只能走 `generate(schema, cython=True)` 直接拿源码，不经 `build()` 落盘 |
-| `inline_all` | `build()` 收到的 `inline_all` 取值（`bool`，默认 `False`）。`False` 是 debug 形态（产物与旧版逐字节相同），`True` 是 release 形态（不发行首 `_g=globals()` 与 helper 局部绑定，`optional` 字段也按声明类型内联），见 §4.3 |
+| `cython` | **恒为 `False`**：`build()` 没有 `cython` 参数，manifest 里这个键硬编码写死 `False`。Cython 产物只能走 `generate(schema, cython=True)` 直接拿源码，不经 `build()` 落盘 |
+| `mode` | `build()` 收到的模式（`raw`、`debug` 或 `release`，默认 `debug`）；manifest 只记录该模式。三档语义见 §4.3 |
 
 **生成器的次级公开面（模块级，非 manifest 键）**：
 
@@ -454,7 +454,7 @@ class Registry:
 | `schema_sha1` | `schema_sha1(schema) -> str` | 归一化 schema 的 sha1 |
 | `load` | `load(path, mod_name=None)` | 载入已生成产物模块 |
 
-生成器 CLI（`dcg/build.py`）：`<schema.json>` / `-o --out`（默认 `.`）/ `--overwrite` / `--stdout` / `--inline-all`（release 形态，等价 `build(..., inline_all=True)`）；打印 `name` / `schema_sha1` / `artifact` / `lines` / `chars`。
+生成器 CLI（`dcg/build.py`）：`<schema.json>` / `-o --out`（默认 `.`）/ `--overwrite` / `--stdout` / `--mode {raw,debug,release}`（默认 `debug`）；打印 `name` / `schema_sha1` / `artifact` / `lines` / `chars`。
 
 **输出形状**（编译期常量）—— 四个候选值**只决定「同一个多行结果怎么装容器」**，不改行内字段：
 
@@ -613,13 +613,13 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 * **`pyblock` 节点**：`ast.parse(stmts_source, mode="exec")` 且恰好一个 `return`；发成 `def _pyN(f1, f2, ...)`，调用处传已解包字段。
 * **`rfunc` 节点**：产物在模块级发一次 `_xr={}` 与惰性分派器 `def _x(q,*a):`——先查 `_xr` 缓存；未命中则**从长到短试**导入（`s=q.rfind('.')` 起，`importlib.import_module(q[:s])`，成功后再把 `q[s+1:]` 按 `.` 切开逐段 `getattr`；`ImportError` 就把 `s` 退到上一个点继续），成功后写入缓存；全部分法失败才 `raise ImportError('$ 函数不可导入: '+q)`。每个 `rfunc` 引用点发 `_x('<qualname>',[args...])`。钩子 `@pkg.mod.Class.method` 用的是同一套算法。
 * `inline_optional`（默认 `True`）：`True` 时守卫内联为 `X=None if _t is _U else _t`；`False` 时改走运行期 `is_u()`（`X=None if is_u(_t) else _t`），产物多一次调用。
-* `inline_all`（默认 `False`）：`False` 是 debug 形态，产物与旧版逐字节相同；`True` 是 release 形态，改两件事：① 不发 §4.2 那行 `_g=globals()` 与 helper 局部绑定，helper 名直接走模块全局；② 判据表第一行的「`optional` 非真」这个前置条件放宽——optional 字段也按声明的 `type` 判可证（守卫本身照旧发，第二行不变）。代价是信任声明：数据违约时裸露的代码抛 Python 原生异常（`AttributeError` / `TypeError` / `KeyError`），而 helper 形态会返回 `undefined`。`any` 字段与 `$trim` 这类没有内建等价的函数不受开关影响，仍走 helper。
+* `mode`（默认 `debug`）分三档：`raw` 保留运算/函数 helper，关闭常量折叠、表达式 CSE、跨字段共享、高阶推导式与 stream-fold，以便定位问题；路径读取、容器构造、必要安全守卫及 `?:`/`??` 惰性表达式仍按语义发射，并非未经编译的原始 IR。`debug` 是默认的保守形态，保留 helper 局部绑定及语义防护；`release` 不发 §4.2 那行 `_g=globals()` 与 helper 局部绑定，helper 名直接走模块全局，且 optional 字段也按声明的 `type` 判可证（守卫本身照旧发）。release 代价是信任声明：数据违约时裸露的代码抛 Python 原生异常（`AttributeError` / `TypeError` / `KeyError`），而 helper 形态会返回 `undefined`。`any` 字段与 `$trim` 这类没有内建等价的函数仍走 helper。
 
 **内联判据**（`type` 是声明 ⇒ 值的可能性可静态判定）：
 
 | 情形 | 产物形态 |
 |---|---|
-| `optional` 非真 且 `type` 为 `int64`/`int32`/`float64`/`str`/`bool` 之一 | 裸运算 / 内建：`a+b`；`$string` 仅当实参可证为**整数**才发 `str(x)`（float/bool/容器一律 `_S`）；字符串函数实参类型可证时发内建方法：`s.upper()`、`s.lower()`。**`inline_all=True` 时去掉「`optional` 非真」这个条件**：optional 字段也按声明的 `type` 判可证 |
+| `optional` 非真 且 `type` 为 `int64`/`int32`/`float64`/`str`/`bool` 之一 | 裸运算 / 内建：`a+b`；`$string` 仅当实参可证为**整数**才发 `str(x)`（float/bool/容器一律 `_S`）；字符串函数实参类型可证时发内建方法：`s.upper()`、`s.lower()`。`mode='release'` 时去掉「`optional` 非真」这个条件：optional 字段也按声明的 `type` 判可证 |
 | `optional: true` | 内联守卫：`X=None if _t is _U else _t` |
 | 字段设了 `default` | 编译期常量替换：`_df(<expr>, <default>)`；值存在时原样返回 |
 | 操作数类型可证（与目标字段类型无关） | 裸运算 / 内建方法 / 裸字面量 / 裸比较逻辑：`a+b`、`s.upper()`、`[1,2,3]`、`{'k':a}`、`(a<b)`、`(a and b)`、`(x if c else y)` |
@@ -691,9 +691,9 @@ def run(_d,tables=None):         # 恒为两参：无 $lookup 时 tables 被忽�
 
 代价是**内联不做类型校验**：一旦运行期数据的实际类型违反了 build 期声明（`type: "int64"` 的列里出现 `"abc"`），裸内建会抛 Python 原生异常（`math.floor("abc")` → `TypeError`），而 helper 版本会返回 undefined。这是「数据本身不符合声明」的后果，不属于 undefined 语义（后者描述合法数据的取值规则）。要严格守住 undefined 语义，就别让数据违反声明，或把该字段声明为 `any`（此时走 helper）。
 
-字符串函数只有 `$uppercase` / `$lowercase` 在实参类型可证为 str 时内联成 `s.upper()` / `s.lower()`，不套 helper。**`$trim` 不内联，走 helper `_tm`**：2.2.2 的 `$trim` 先把内部连续空白压成一个空格再去首尾，`$trim('  a  b  ')` 得 `'a b'`，而 `'  a  b  '.strip()` 得 `'a  b'`，两者不等价。这个结论与 `inline_all` 无关——开关只去掉查找层与 optional 的保守判定，不会把不等价的写法放进来（`_WS_RE` 也不在 `runtime.__all__` 里，产品拿不到）。
+字符串函数只有 `$uppercase` / `$lowercase` 在实参类型可证为 str 时内联成 `s.upper()` / `s.lower()`，不套 helper。**`$trim` 不内联，走 helper `_tm`**：2.2.2 的 `$trim` 先把内部连续空白压成一个空格再去首尾，`$trim('  a  b  ')` 得 `'a b'`，而 `'  a  b  '.strip()` 得 `'a  b'`，两者不等价。`mode` 不改变此等价性判据，也不会把不等价的写法放进来（`_WS_RE` 也不在 `runtime.__all__` 里，产品拿不到）。
 
-`$string` 的内联只在实参**可证为整数**时成立：`$string(整数)` 与内建 `str()` 逐值相同，而 float 一律回落 `_S`——`str(2.0)` 给 `'2.0'`、`_S(2.0)` 给 `'2'`，`str(1/3)` 给 `'0.3333333333333333'`、`_S(1/3)` 给 `'0.333333333333333'`，`str(1e-7)` 给 `'1e-07'`、`_S(1e-7)` 给 `'1e-7'`，`str(-0.0)` 给 `'-0.0'`、`_S(-0.0)` 给 `'0'`。bool 与容器同理（`str(True)` 是 `'True'`，`_S(True)` 是 `'true'`；`str([1,2])` 是 `'[1, 2]'`，`_S([1,2])` 是 `'[1,2]'`）。`inline_all=True` 不改变这条判据，只是让 optional 的整数字段也能进入「可证」集合。
+`$string` 的内联只在实参**可证为整数**时成立：`$string(整数)` 与内建 `str()` 逐值相同，而 float 一律回落 `_S`——`str(2.0)` 给 `'2.0'`、`_S(2.0)` 给 `'2'`，`str(1/3)` 给 `'0.3333333333333333'`、`_S(1/3)` 给 `'0.333333333333333'`，`str(1e-7)` 给 `'1e-07'`、`_S(1e-7)` 给 `'1e-7'`，`str(-0.0)` 给 `'-0.0'`、`_S(-0.0)` 给 `'0'`。bool 与容器同理（`str(True)` 是 `'True'`，`_S(True)` 是 `'true'`；`str([1,2])` 是 `'[1, 2]'`，`_S([1,2])` 是 `'[1,2]'`）。`mode='release'` 不改变这条判据，只是让 optional 的整数字段也能进入「可证」集合。
 
 `$floor` / `$ceil` / `$sqrt`（可证非负）可走内建 `math.*`；`$power` 不在其列（发 `a**b`）。`$sqrt` 的负数是 helper 的 `undefined` 语义，`math.sqrt` 会抛 `ValueError`，因此只有字面量 `>= 0` 或 `$abs(...)` 才内联。`import math` 的发射口径见 §4.4。
 
@@ -870,8 +870,8 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 |---|---|---|
 | `validate` | `validate(schema)` | 校验 + 归一化深拷贝（§2.4） |
 | `SchemaError` | `SchemaError(path, msg)` | `ValueError` 子类；`.path` / `.msg` |
-| `generate` | `generate(schema, *, cython=False, inline_optional=True, inline_all=False, registry=None, strict_qualname=True) -> str` | schema → 模块源码；`registry` 传 `Registry` 实例才启用 `_x(...)` 分派；`strict_qualname` 在构建期验证 qualname 可导入；`inline_all` 见 §4.3 |
-| `build` | `build(schema, out_dir, *, name=None, overwrite=False, inline_all=False, registry=None, strict_qualname=True) -> dict` | 写产物 + manifest；`inline_all` 透传给生成器并写进 manifest 同名键 |
+| `generate` | `generate(schema: dict, *, cython: bool = False, inline_optional: bool = True, registry=None, strict_qualname: bool = True, mode: str = "debug") -> str` | schema → 模块源码；`registry` 传 `Registry` 实例才启用 `_x(...)` 分派；`strict_qualname` 在构建期验证 qualname 可导入；`mode` 取 `raw` / `debug` / `release`，见 §4.3 |
+| `build` | `build(schema: dict, out_dir: str, *, name: str | None = None, overwrite: bool = False, registry=None, mode: str = "debug", strict_qualname: bool = True) -> dict` | 写产物 + manifest；`mode` 透传并写入 manifest 的 `mode` 键 |
 | `gen_name` | `gen_name(schema) -> str` | 确定性模块名 |
 | `compile_expr` | `compile_expr(src, *, loc_base=(1,1), registry=None) -> tuple` | JSONata → IR |
 | `Unsupported` | `Unsupported(feature, loc=None, msg=None)` | 不支持项异常（§7.2） |

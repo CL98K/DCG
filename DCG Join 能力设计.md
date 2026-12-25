@@ -431,7 +431,7 @@ def run(_d, tables=None):
 
 ## 8. manifest 与可复现
 
-- manifest 键集（2.6.3）：`name`、`schema_sha1`、`artifact`、`trace_artifact`、`artifact_sha256`、`generator_version`、`runtime_helper_hash`、`lines`、`chars`、`cython`、`inline_all`；另有侧车 `<name>.manifest.json`。
+- manifest 键集：`name`、`schema_sha1`、`artifact`、`trace_artifact`、`artifact_sha256`、`generator_version`、`runtime_helper_hash`、`lines`、`chars`、`cython`、`mode`；`mode` 为 `raw` / `debug` / `release`，默认 `debug`，另有侧车 `<name>.manifest.json`。
 - 未新增 `tables` / `lookups` 键（v0.2 的计划未落地）。理由：表名与列名已经出现在 `schema_sha1` 覆盖的表达式文本里，单独再记一份没有消费者——产物运行时才注入表，构建期根本没有表对象。
 - 不记录表数据、不记录表哈希（构建期没有表）。
 - 运行时数据漂移不在校验范围：换一份右表数据，产物哈希不变。
