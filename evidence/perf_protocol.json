@@ -6,12 +6,12 @@
   "stat": "每项 5 遍 trimmed_mean(去最大最小)；整组连跑 3 次，取 3 个比值的中位数",
   "note": "协议：10 万行 × 每项 5 遍 × 去掉最大最小后取中间 3 遍的算术平均；\n整组（这一项的 5 遍）连跑 3 次，取 3 个比值的中位数作为判定值。\n单轮被一次 GC 或调度抖动打断时，中位数最多被污染 1/3 的样本；判读阈值仍然是\n「比值 < 1.10 不宣称快慢」。\n"
  },
- "generated_at": "2026-12-07T15:36:16+0000",
+ "generated_at": "2026-12-25T16:01:42+0000",
  "provenance": {
   "source": "ci",
-  "run_id": "47855774059",
+  "run_id": "51811047305",
   "workflow": "benchmark",
-  "runner": "GitHub Actions 1000001219",
+  "runner": "GitHub Actions 1000001335",
   "os": "Linux",
   "note": ""
  },
@@ -23,28 +23,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.3551,
-    1.3101,
-    1.2559
+    1.4019,
+    1.4188,
+    1.4254
    ],
-   "ratio": 1.3100996733577057,
-   "dcg_s": 0.02227856766666747,
-   "hand_s": 0.017005246333333446,
-   "dcg_us": 0.2227856766666747,
-   "hand_us": 0.17005246333333446,
+   "ratio": 1.4187507751389885,
+   "dcg_s": 0.02843094833333737,
+   "hand_s": 0.020039423999998956,
+   "dcg_us": 0.2843094833333737,
+   "hand_us": 0.20039423999998954,
    "dcg_samples_ms": [
-    22.647,
-    22.171,
-    22.039,
-    22.625,
-    21.956
+    28.51,
+    28.367,
+    28.494,
+    28.349,
+    28.432
    ],
    "hand_samples_ms": [
-    16.912,
-    16.843,
-    17.796,
-    17.231,
-    16.873
+    20.383,
+    20.19,
+    20.084,
+    19.834,
+    19.845
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ad=_g['_ad']\n _rd=_g['_rd']\n _o=[]\n _c=_o.append\n for R in _d:\n  _t1=R[6]\n  _t2=0\n  if type(_t1) is list:\n   for _t3 in _t1:\n    _t2=_ad(_t2,_t3)\n  else:\n   _t2=_rd(_t1,_ad,0)\n  _c([_t2])\n return _o\n"
   },
@@ -54,28 +54,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.2318,
-    1.2413,
-    1.2123
+    1.2298,
+    1.2621,
+    1.2502
    ],
-   "ratio": 1.2318302291764462,
-   "dcg_s": 0.03740608933333315,
-   "hand_s": 0.030366269999999435,
-   "dcg_us": 0.3740608933333315,
-   "hand_us": 0.30366269999999435,
+   "ratio": 1.250209826826287,
+   "dcg_s": 0.0448302006666618,
+   "hand_s": 0.035858141333335425,
+   "dcg_us": 0.448302006666618,
+   "hand_us": 0.3585814133333543,
    "dcg_samples_ms": [
-    37.572,
-    37.515,
-    37.497,
-    36.366,
-    37.206
+    44.507,
+    44.988,
+    44.836,
+    44.667,
+    44.991
    ],
    "hand_samples_ms": [
-    30.436,
-    31.895,
-    30.294,
-    30.369,
-    29.7
+    37.895,
+    35.566,
+    35.787,
+    35.951,
+    35.836
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _as_list=_g['_as_list']\n _ml=_g['_ml']\n _o=[]\n _c=_o.append\n for R in _d:\n  v=[_ml(v,2) for v in _as_list(R[6])]\n  _c([v])\n return _o\n"
   },
@@ -85,28 +85,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.2312,
-    1.2466,
-    1.2804
+    1.3185,
+    1.328,
+    1.3418
    ],
-   "ratio": 1.246565935061599,
-   "dcg_s": 0.032678298000002805,
-   "hand_s": 0.026214656666667224,
-   "dcg_us": 0.32678298000002803,
-   "hand_us": 0.26214656666667224,
+   "ratio": 1.3280298855418537,
+   "dcg_s": 0.04009823600000573,
+   "hand_s": 0.0301937753333353,
+   "dcg_us": 0.4009823600000572,
+   "hand_us": 0.301937753333353,
    "dcg_samples_ms": [
-    31.83,
-    33.516,
-    33.052,
-    32.114,
-    32.869
+    40.021,
+    40.051,
+    40.298,
+    40.222,
+    39.512
    ],
    "hand_samples_ms": [
-    24.064,
-    27.521,
-    24.996,
-    26.127,
-    27.995
+    29.414,
+    30.604,
+    30.245,
+    29.903,
+    30.433
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _as_list=_g['_as_list']\n _gt=_g['_gt']\n _o=[]\n _c=_o.append\n for R in _d:\n  v=[v for v in _as_list(R[6]) if _gt(v,1)]\n  _c([v])\n return _o\n"
   },
@@ -116,28 +116,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.165,
-    1.2559,
-    1.239
+    1.3162,
+    1.3171,
+    1.3342
    ],
-   "ratio": 1.2389554946942356,
-   "dcg_s": 0.030943182333331265,
-   "hand_s": 0.02497521700000031,
-   "dcg_us": 0.30943182333331265,
-   "hand_us": 0.2497521700000031,
+   "ratio": 1.3170661748048826,
+   "dcg_s": 0.03917224100000283,
+   "hand_s": 0.029742044666666818,
+   "dcg_us": 0.3917224100000283,
+   "hand_us": 0.29742044666666817,
    "dcg_samples_ms": [
-    31.906,
-    30.955,
-    32.465,
-    29.968,
-    29.932
+    39.234,
+    38.69,
+    39.726,
+    39.069,
+    39.214
    ],
    "hand_samples_ms": [
-    25.048,
-    24.413,
-    24.437,
-    25.445,
-    25.44
+    29.866,
+    30.015,
+    29.4,
+    29.814,
+    29.546
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _so=_g['_so']\n _o=[]\n _c=_o.append\n for R in _d:\n  _c([_so(R[6])])\n return _o\n"
   },
@@ -147,28 +147,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    0.9846,
-    1.1337,
-    0.9661
+    1.0495,
+    1.0474,
+    1.0602
    ],
-   "ratio": 0.9845572008973694,
-   "dcg_s": 0.012683333333332788,
-   "hand_s": 0.01288227166666663,
-   "dcg_us": 0.12683333333332789,
-   "hand_us": 0.1288227166666663,
+   "ratio": 1.049460429893793,
+   "dcg_s": 0.013406743999993864,
+   "hand_s": 0.012774892333339949,
+   "dcg_us": 0.13406743999993864,
+   "hand_us": 0.1277489233333995,
    "dcg_samples_ms": [
-    13.416,
-    12.56,
-    12.84,
-    11.973,
-    12.65
+    13.64,
+    13.561,
+    13.199,
+    13.461,
+    13.182
    ],
    "hand_samples_ms": [
-    11.705,
-    12.777,
-    13.115,
-    12.755,
-    13.835
+    12.784,
+    12.624,
+    12.804,
+    12.767,
+    12.773
    ],
    "src": "def run(_d,tables=None):\n _o=[]\n _c=_o.append\n for R in _d:\n  _c([R[0],R[2],R[3]])\n return _o\n"
   },
@@ -178,28 +178,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    0.9887,
-    0.9711,
-    0.9126
+    0.9905,
+    0.9884,
+    0.9972
    ],
-   "ratio": 0.9711349291198744,
-   "dcg_s": 0.006933064333338734,
-   "hand_s": 0.0071391360000016375,
-   "dcg_us": 0.06933064333338734,
-   "hand_us": 0.07139136000001638,
+   "ratio": 0.9905220789877118,
+   "dcg_s": 0.0072437189999969105,
+   "hand_s": 0.007313031333334645,
+   "dcg_us": 0.0724371899999691,
+   "hand_us": 0.07313031333334645,
    "dcg_samples_ms": [
-    6.952,
-    6.951,
-    6.685,
-    7.141,
-    6.896
+    7.252,
+    7.294,
+    7.175,
+    7.323,
+    7.185
    ],
    "hand_samples_ms": [
-    6.861,
-    6.57,
-    7.133,
-    7.667,
-    7.424
+    7.34,
+    7.858,
+    7.27,
+    7.329,
+    7.117
    ],
    "src": "def run(_d,tables=None):\n return {'a':[r[0] for r in _d],'b':[r[2] for r in _d],'c':[r[3] for r in _d]}\n"
   },
@@ -209,28 +209,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.0356,
-    0.9934,
-    1.0436
+    0.9296,
+    0.9304,
+    0.9201
    ],
-   "ratio": 1.0355817002677177,
-   "dcg_s": 0.01950083533333687,
-   "hand_s": 0.018830803333329982,
-   "dcg_us": 0.1950083533333687,
-   "hand_us": 0.18830803333329982,
+   "ratio": 0.9295826025335672,
+   "dcg_s": 0.02071374566667335,
+   "hand_s": 0.022282845666666162,
+   "dcg_us": 0.20713745666673353,
+   "hand_us": 0.22282845666666162,
    "dcg_samples_ms": [
-    23.053,
-    19.503,
-    17.953,
-    20.165,
-    18.835
+    20.806,
+    20.883,
+    20.62,
+    20.716,
+    20.543
    ],
    "hand_samples_ms": [
-    18.849,
-    19.038,
-    18.218,
-    19.129,
-    18.605
+    22.377,
+    22.306,
+    22.471,
+    22.113,
+    22.166
    ],
    "src": "def run(_d,tables=None):\n _o=[]\n _c=_o.append\n for R in _d:\n  _c([R[0],R[2],R[3]])\n return {i:r for i,r in enumerate(_o)}\n"
   },
@@ -240,28 +240,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    0.4612,
-    0.4647,
-    0.4541
+    0.4205,
+    0.4107,
+    0.4079
    ],
-   "ratio": 0.46124020229333623,
-   "dcg_s": 0.01476188566667247,
-   "hand_s": 0.03200476800000255,
-   "dcg_us": 0.1476188566667247,
-   "hand_us": 0.3200476800000255,
+   "ratio": 0.4107250129912982,
+   "dcg_s": 0.018136162333334482,
+   "hand_s": 0.044156459333336784,
+   "dcg_us": 0.18136162333334482,
+   "hand_us": 0.44156459333336784,
    "dcg_samples_ms": [
-    14.646,
-    15.009,
-    19.232,
-    14.479,
-    14.631
+    18.225,
+    18.194,
+    18.119,
+    18.096,
+    17.957
    ],
    "hand_samples_ms": [
-    31.155,
-    32.725,
-    31.132,
-    32.134,
-    35.744
+    45.514,
+    47.438,
+    43.574,
+    43.381,
+    42.973
    ],
    "src": "def run(_d,tables=None):\n return [{'a':r[0],'b':r[2],'c':r[3]} for r in _d]\n"
   },
@@ -271,28 +271,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.0323,
-    1.0089,
-    0.9832
+    1.0087,
+    1.0141,
+    0.9752
    ],
-   "ratio": 1.0088667889703677,
-   "dcg_s": 0.008510356666661778,
-   "hand_s": 0.008435560333339254,
-   "dcg_us": 0.08510356666661777,
-   "hand_us": 0.08435560333339254,
+   "ratio": 1.0087430681318967,
+   "dcg_s": 0.00970368733332331,
+   "hand_s": 0.009619582666668217,
+   "dcg_us": 0.0970368733332331,
+   "hand_us": 0.09619582666668217,
    "dcg_samples_ms": [
-    8.487,
-    8.589,
-    8.455,
-    8.756,
-    8.209
+    9.698,
+    9.682,
+    9.538,
+    10.194,
+    9.731
    ],
    "hand_samples_ms": [
-    8.428,
-    8.669,
-    8.401,
-    8.14,
-    8.478
+    9.513,
+    9.358,
+    9.748,
+    9.809,
+    9.597
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ix_get=_g['_ix_get']\n return {'a':[r[0] for r in _d],'b':[r[2] for r in _d],'stats':{'n_rows':1,'lvl':[None if (_v:=_ix_get(r,6)) is _U else _v for r in _d]}}\n"
   },
@@ -302,28 +302,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.0344,
-    0.9633,
-    1.0005
+    1.0007,
+    1.0066,
+    1.0039
    ],
-   "ratio": 1.000455963381131,
-   "dcg_s": 0.0047876539999975876,
-   "hand_s": 0.004785472000004158,
-   "dcg_us": 0.047876539999975876,
-   "hand_us": 0.04785472000004158,
+   "ratio": 1.0038641949448848,
+   "dcg_s": 0.004775042000005669,
+   "hand_s": 0.004756661333326899,
+   "dcg_us": 0.04775042000005669,
+   "hand_us": 0.04756661333326899,
    "dcg_samples_ms": [
-    4.609,
-    4.939,
-    4.739,
-    4.686,
-    5.052
+    4.676,
+    4.732,
+    4.758,
+    4.839,
+    4.835
    ],
    "hand_samples_ms": [
-    4.878,
-    4.946,
-    4.655,
-    4.659,
-    4.82
+    4.676,
+    4.712,
+    4.801,
+    4.775,
+    4.782
    ],
    "src": "def run(_d,tables=None):\n return {'a':[r[0] for r in _d],'stats':{'n_rows':1,'qty_sum':[r[2] for r in _d]}}\n"
   },
@@ -333,28 +333,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.1574,
+    1.0899,
     1.1139,
-    1.1408
+    1.0862
    ],
-   "ratio": 1.1408123069115066,
-   "dcg_s": 0.009285062999997725,
-   "hand_s": 0.008138992666668324,
-   "dcg_us": 0.09285062999997724,
-   "hand_us": 0.08138992666668324,
+   "ratio": 1.089931996250809,
+   "dcg_s": 0.008456337666662725,
+   "hand_s": 0.007758592000006577,
+   "dcg_us": 0.08456337666662725,
+   "hand_us": 0.07758592000006577,
    "dcg_samples_ms": [
-    10.106,
-    9.507,
-    9.417,
-    8.931,
-    8.921
+    8.446,
+    8.585,
+    8.536,
+    8.374,
+    8.387
    ],
    "hand_samples_ms": [
-    9.045,
-    8.172,
-    7.776,
-    7.905,
-    8.339
+    7.775,
+    7.664,
+    7.829,
+    7.672,
+    8.437
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ix_get=_g['_ix_get']\n _t1=[]\n _t2=_t1.append\n for r in _d:\n  try:\n   _t2(r[7]['lv'])\n  except (IndexError, KeyError):\n   _t2(None)\n  except TypeError:\n   _t3=_ix_get(_ix_get(r,7),'lv')\n   _t2(None if _t3 is _U else _t3)\n return {'a':[r[0] for r in _d],'lv':_t1,'c':[r[2] for r in _d]}\n"
   },
@@ -364,28 +364,28 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    0.987,
-    0.9764,
-    1.0083
+    0.9848,
+    0.9914,
+    0.9868
    ],
-   "ratio": 0.9869697337345303,
-   "dcg_s": 0.03701684500000132,
-   "hand_s": 0.03750555233333822,
-   "dcg_us": 0.3701684500000132,
-   "hand_us": 0.3750555233333822,
+   "ratio": 0.9868311268785773,
+   "dcg_s": 0.04765473333333148,
+   "hand_s": 0.048290667000003396,
+   "dcg_us": 0.4765473333333147,
+   "hand_us": 0.4829066700000339,
    "dcg_samples_ms": [
-    38.537,
-    37.304,
-    36.907,
-    36.694,
-    36.84
+    47.497,
+    48.093,
+    47.49,
+    47.568,
+    47.899
    ],
    "hand_samples_ms": [
-    40.784,
-    37.186,
-    37.396,
-    37.605,
-    37.516
+    48.079,
+    48.4,
+    47.9,
+    48.393,
+    48.517
    ],
    "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ix_get=_g['_ix_get']\n return {'a':[r[0] for r in _d],'miss':[None if (_v:=_ix_get(r,'zz')) is _U else _v for r in _d],'c':[r[2] for r in _d]}\n"
   },
@@ -395,30 +395,30 @@
    "runs": 5,
    "repeats": 3,
    "ratios": [
-    1.5514,
-    1.5846,
-    1.551
+    1.4437,
+    1.4456,
+    1.431
    ],
-   "ratio": 1.551442512139282,
-   "dcg_s": 0.32335937766666706,
-   "hand_s": 0.20842498200000156,
-   "dcg_us": 3.5030861978687104,
-   "hand_us": 2.257954239656814,
+   "ratio": 1.4436583455311638,
+   "dcg_s": 0.3249709376666677,
+   "hand_s": 0.2251023856666734,
+   "dcg_us": 3.520544895475616,
+   "hand_us": 2.4386274677616364,
    "dcg_samples_ms": [
-    325.857,
-    328.637,
-    367.908,
-    315.585,
-    313.61
+    324.618,
+    327.865,
+    323.965,
+    326.33,
+    319.027
    ],
    "hand_samples_ms": [
-    211.197,
-    208.564,
-    215.023,
-    201.957,
-    205.514
+    223.662,
+    224.448,
+    227.908,
+    227.197,
+    221.032
    ],
-   "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ad=_g['_ad']\n _ar=_g['_ar']\n _ct=_g['_ct']\n _fi=_g['_fi']\n _gt=_g['_gt']\n _ha=_g['_ha']\n _hb=_g['_hb']\n _ix_get=_g['_ix_get']\n _mg=_g['_mg']\n _ob=_g['_ob']\n _sm=_g['_sm']\n _sq=_g['_sq']\n _d=_d['payload']['orders']\n _d=_hb((lambda D:_fi(D,lambda o,_i1:_gt(o['qty'],0)))(_d))\n _c0=[]\n _c1=[]\n _c2=[]\n _c3=[]\n _c4=[]\n _c5=[]\n _c6=[]\n _c7=[]\n _c8=[]\n _c9=[]\n _c10=[]\n _c11=[]\n _c12=[]\n _c13=[]\n for R in _d:\n  _buyer=R['buyer']\n  _item=R['item']\n  sku=_item['sku']\n  qty=R['qty']\n  unit_price=R['price']\n  _t1=_buyer.get('level',_U)\n  level=None if _t1 is _U else _t1\n  _t2=_buyer.get('note',_U)\n  note=None if _t2 is _U else _t2\n  amount=(qty*unit_price)\n  bulk=(qty>=10)\n  discount=((amount*0.9) if bulk else amount)\n  _c0.append(R['id'])\n  _c1.append(sku)\n  _c2.append(qty)\n  _c3.append(unit_price)\n  _c4.append(_buyer['name'])\n  _c5.append(level)\n  _c6.append(note)\n  _c7.append(amount)\n  _c8.append(bulk)\n  _c9.append(discount)\n  _c10.append(_ad(discount,_sq(amount)))\n  _c11.append(sku[:3].upper() + '-' + str(qty))\n  _c12.append(('BULK' if bulk else 'SINGLE'))\n  _c13.append(_ob([('from',_item['from']),('to',_item['to']),('span',(qty*2))]))\n return _ha((lambda D:_mg(_ar(_mg(_ar(D,_ob([('orders',_ix_get(D,'order_id')),('revenue',_ix_get(D,'amount'))]))),_ob([('count',_ct(_ix_get(D,'qty'))),('total_revenue',_sm(_ix_get(D,'amount')))]))))({'order_id':_c0,'sku':_c1,'qty':_c2,'unit_price':_c3,'customer':_c4,'level':_c5,'note':_c6,'amount':_c7,'bulk':_c8,'discount':_c9,'fee':_c10,'tag':_c11,'label':_c12,'leg':_c13,'stats':{'n_rows':1,'qty_sum':[r['qty'] for r in _d],'pair':[[r['qty'], r['qty'] * r['price']] for r in _d]}}))\n"
+   "src": "from dcg.runtime import *\n_g=globals()\ndef run(_d,tables=None):\n _ad=_g['_ad']\n _ar=_g['_ar']\n _ct=_g['_ct']\n _fi=_g['_fi']\n _gt=_g['_gt']\n _ha=_g['_ha']\n _hb=_g['_hb']\n _ix_get=_g['_ix_get']\n _mg=_g['_mg']\n _ob=_g['_ob']\n _sm=_g['_sm']\n _sq=_g['_sq']\n _d=_d['payload']['orders']\n _d=_hb((lambda D:_fi(D,lambda o,_i1:_gt(o['qty'],0)))(_d))\n _c0=[]\n _c1=[]\n _c2=[]\n _c3=[]\n _c4=[]\n _c5=[]\n _c6=[]\n _c7=[]\n _c8=[]\n _c9=[]\n _c10=[]\n _c11=[]\n _c12=[]\n _c13=[]\n for R in _d:\n  _buyer=R['buyer']\n  _item=R['item']\n  sku=_item['sku']\n  qty=R['qty']\n  unit_price=R['price']\n  _t1=_buyer.get('level',_U)\n  level=None if _t1 is _U else _t1\n  _t2=_buyer.get('note',_U)\n  note=None if _t2 is _U else _t2\n  amount=(qty*unit_price)\n  bulk=(qty>=10)\n  discount=((amount*0.9) if bulk else amount)\n  _c0.append(R['id'])\n  _c1.append(sku)\n  _c2.append(qty)\n  _c3.append(unit_price)\n  _c4.append(_buyer['name'])\n  _c5.append(level)\n  _c6.append(note)\n  _c7.append(amount)\n  _c8.append(bulk)\n  _c9.append(discount)\n  _c10.append(_ad(discount,_sq(amount)))\n  _c11.append(sku[:3].upper() + '-' + str(qty))\n  _c12.append(('BULK' if bulk else 'SINGLE'))\n  _c13.append({'from':_item['from'],'to':_item['to'],'span':(qty*2)})\n return _ha((lambda D:_mg(_ar(_mg(_ar(D,_ob([('orders',_ix_get(D,'order_id')),('revenue',_ix_get(D,'amount'))]))),_ob([('count',_ct(_ix_get(D,'qty'))),('total_revenue',_sm(_ix_get(D,'amount')))]))))({'order_id':_c0,'sku':_c1,'qty':_c2,'unit_price':_c3,'customer':_c4,'level':_c5,'note':_c6,'amount':_c7,'bulk':_c8,'discount':_c9,'fee':_c10,'tag':_c11,'label':_c12,'leg':_c13,'stats':{'n_rows':1,'qty_sum':[r['qty'] for r in _d],'pair':[[r['qty'], r['qty'] * r['price']] for r in _d]}}))\n"
   }
  ]
 }
