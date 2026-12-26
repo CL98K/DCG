@@ -1,16 +1,12 @@
-//! JSONata 2.2.2 新增 helper 的 Rust 实现。
-//!
-//! 每个函数照抄 `dcg/runtime.py` 的 Python 实现：入参非法时返回同一个 `UNDEF`
-//! 哨兵；Python 能算、但 Rust 无法证明逐值等价的形态返回 `None`，表示请回退。
-//! 契约与 `lib.rs` 一致：**永不改变语义**，最坏只是没加速。
+//! 新增 helper 只加速可证明等价的输入，其余输入交由 Python 处理。
 
 #![allow(dead_code)]
 
 use super::*;
 
-// ---------------------------------------------------------------- 通用小工具
+// 此处定义字符串、数值与字符处理共用工具。
 
-/// Python `str.zfill(width)`：左侧补 `0`（本文件里只用于无符号十进制串）。
+/// 在字符串左侧补零至指定字符宽度。
 fn zfill(s: &str, width: usize) -> String {
     let n = s.chars().count();
     if n >= width {
@@ -24,7 +20,7 @@ fn zfill(s: &str, width: usize) -> String {
     out
 }
 
-/// Python `str.ljust(width, "0")`（fillchar 固定 `0`）。
+/// 在字符串右侧补零至指定字符宽度。
 fn ljust0(s: &str, width: usize) -> String {
     let n = s.chars().count();
     if n >= width {
@@ -37,7 +33,7 @@ fn ljust0(s: &str, width: usize) -> String {
     out
 }
 
-/// Python `round()`（银行家舍入）在 double 上的行为，结果取整。
+/// 对有限浮点数执行 ties-to-even 取整；超出 `i64` 范围时返回 `None`。
 fn round_half_even_i64(x: f64) -> Option<i64> {
     if !x.is_finite() {
         return None;
@@ -60,7 +56,7 @@ fn round_half_even_i64(x: f64) -> Option<i64> {
     }
 }
 
-/// `min(ord(ch) - 64)` 用的 ASCII 字母判定（窄域：只认 ASCII）。
+/// 判断 ASCII 十六进制字符。
 fn is_ascii_hex(c: char) -> bool {
     c.is_ascii_hexdigit()
 }
@@ -82,13 +78,13 @@ fn py_strip(s: &str) -> Option<String> {
     Some(s.trim_matches(|c: char| c.is_whitespace()).to_string())
 }
 
-// ================================================================ $encodeUrl
+// 实现 URL 编码与解码算子。
 
 fn eu_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'~')
 }
 
-/// `urllib.parse.quote(v, safe="-._~!$&'()*+,;=:@/?#")`
+/// 判断 URL 编码时应保留的字节。
 fn eu_safe(b: u8) -> bool {
     eu_unreserved(b) || matches!(b, b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+'
         | b',' | b';' | b'=' | b':' | b'@' | b'/' | b'?' | b'#')
@@ -101,15 +97,11 @@ pub fn o_eu(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let raw: Vec<u8> = if v.is_exact_instance_of::<PyString>() {
         match v.extract::<String>() {
             Ok(s) => s.into_bytes(),
-            // 精确 `str` 却提取不出 `String`：含孤立代理项（不是合法 UTF-8）。
-            // 纯 Python 的 `quote` 在这里抛 `UnicodeEncodeError`，而 `dcg/runtime.py`
-            // 的 `_eu` 只捕 `(AttributeError, TypeError)` —— 让异常原样透出才等价。
-            // 所以返回 `None`（= 我不接管），**绝不能返回 UNDEF**：UNDEF 会被
-            // `if r is not None: return r` 当成真值直接顶替掉那个异常（C1 的根因）。
+            // 孤立代理项回退到 Python 以保留编码异常。
             Err(_) => return Ok(py.None()),
         }
     } else if v.is_instance_of::<pyo3::types::PyBytes>() {
-        // `urllib.parse.quote` 也接受 bytes，按字节百分号编码
+        // 字节输入按原始字节进行百分号编码。
         v.extract::<Vec<u8>>()?
     } else {
         return Ok(u.clone().unbind());
@@ -128,7 +120,6 @@ pub fn o_eu(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(str_py(py, &out))
 }
 
-// ================================================================ $decodeUrl
 
 fn url_keep(c: char) -> bool {
     matches!(
@@ -141,16 +132,13 @@ fn url_keep(c: char) -> bool {
 #[pyo3(name = "du")]
 pub fn o_du(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let u = undef(py)?;
-    // 这里不用 `as_str`：它把「不是 str」和「是 str 但含孤立代理项」混成同一个
-    // `None`，而两者要给出**不同**的结果 —— 前者是 undefined（Python 侧抛
-    // TypeError 被吞），后者必须回退让 Python 原样返回那个字符。
+    // 区分非字符串空值与需回退处理的孤立代理项。
     if !v.is_exact_instance_of::<PyString>() {
         return Ok(u.clone().unbind());
     }
     let s = match v.extract::<String>() {
         Ok(s) => s,
-        // 孤立代理项：纯 Python 的 `unquote` 没有 `%` 时原样返回该字符，
-        // 所以这里返回 `None` 让它接管（理由同 `o_eu`，见上）。
+        // 孤立代理项回退到 Python 以保留无转义输入的原样透传。
         Err(_) => return Ok(py.None()),
     };
     let cs: Vec<char> = s.chars().collect();
@@ -169,7 +157,7 @@ pub fn o_du(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let b = hex_val(cs[i + 1]) * 16 + hex_val(cs[i + 2]);
         if b < 0x80 {
             if url_keep(b as char) {
-                // 保留字符：原样留下 `%XX`（大小写按输入）
+                // 保留字符仍保留原始转义及其大小写。
                 out.push('%');
                 out.push(cs[i + 1]);
                 out.push(cs[i + 2]);
@@ -198,14 +186,13 @@ pub fn o_du(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(str_py(py, &out))
 }
 
-// ================================================================ $encodeUrlComponent
 
-/// `urllib.parse.quote(v, safe="")` 的保留集：RFC 3986 unreserved。
+/// RFC 3986 unreserved 字节集合。
 fn ue_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'~')
 }
 
-/// 纯字节百分号编码（`quote_from_bytes` 的逐字节语义）。
+/// 将字节逐个编码为大写十六进制转义。
 fn ue_encode(raw: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(raw.len());
@@ -225,9 +212,7 @@ fn ue_encode(raw: &[u8]) -> String {
 #[pyo3(name = "ue")]
 pub fn o_ue(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let u = undef(py)?;
-    // `quote` 接受 str / bytes / bytearray；str 走 UTF-8 strict 编码，孤立代理项
-    // 在 Python 侧抛 UnicodeEncodeError，这里取不到 String 就回退（返回 None），
-    // 让 Python 抛同一份异常 —— 不复制 `eu` 的 UNDEF 分歧。
+    // 孤立代理项回退到 Python 以保留编码异常。
     let raw: Vec<u8> = if v.is_exact_instance_of::<PyString>() {
         match v.extract::<String>() {
             Ok(s) => s.into_bytes(),
@@ -241,15 +226,14 @@ pub fn o_ue(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
             Err(_) => return Ok(py.None()),
         }
     } else {
-        // int / None / list 等：`quote` 抛 TypeError，`_ue` 捕成 undefined。
+        // 不支持的类型返回运行时空值。
         return Ok(u.clone().unbind());
     };
     Ok(str_py(py, &ue_encode(&raw)))
 }
 
-// ================================================================ $decodeUrlComponent
 
-/// `_hextobyte[item[:2]]` 的单字节版：两位十六进制（大小写皆可）→ 字节。
+/// 将两位 ASCII 十六进制数字转换为字节。
 fn ud_hex_byte(a: u8, b: u8) -> Option<u8> {
     let ca = a as char;
     let cb = b as char;
@@ -259,9 +243,7 @@ fn ud_hex_byte(a: u8, b: u8) -> Option<u8> {
     Some(hex_val(ca) * 16 + hex_val(cb))
 }
 
-/// `urllib.parse._unquote_impl(seg).decode("utf-8", "strict")` 的字节版：
-/// 按 `%` 切段，两位十六进制解码，非法转义**原样保留** `%` 与后续内容；
-/// 结果必须整体是合法 UTF-8，否则返回 `None`（Python 侧抛 UnicodeDecodeError）。
+/// 按百分号转义解码字节段并保留非法转义，只有整体为合法 UTF-8 时才返回字符串。
 fn ud_decode_segment(seg: &[u8]) -> Option<String> {
     let mut raw: Vec<u8> = Vec::with_capacity(seg.len());
     if seg.contains(&b'%') {
@@ -274,7 +256,7 @@ fn ud_decode_segment(seg: &[u8]) -> Option<String> {
                     raw.extend_from_slice(&item[2..]);
                 }
                 _ => {
-                    // KeyError 分支：保留 `%` 与整段原样。
+                    // 无效转义保留百分号及其后续字节。
                     raw.push(b'%');
                     raw.extend_from_slice(item);
                 }
@@ -289,8 +271,7 @@ fn ud_decode_segment(seg: &[u8]) -> Option<String> {
     }
 }
 
-/// str 入参：`_generate_unquoted_parts` 按 `_asciire`（`[\x00-\x7f]+`）切段，
-/// 非 ASCII 原样透传，每个 ASCII 段各自 `%`-解码并 UTF-8 strict 校验。
+/// 对字符串按 ASCII 段解码百分号转义，并透传非 ASCII 字符。
 fn ud_decode_str(b: &[u8]) -> Option<String> {
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0usize;
@@ -313,13 +294,10 @@ fn ud_decode_str(b: &[u8]) -> Option<String> {
 #[pyfunction]
 #[pyo3(name = "ud")]
 pub fn o_ud(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    // **调用方必须自己加 `'%' in v` 门控**（在 dcg/runtime.py 的 `_ud` 里，内联）。
-    // 原因：不含 `%` 时 `unquote` 是恒等函数，Rust 这条路径反而慢（实测 0.38–0.91×）；
-    // 含 `%` 时快 8.53–21.58×。门控探针本身只花 0.09µs，含 `%` 时的开销 <2%。
-    // Rust 侧不做这个判断：入口已经决定「值不值得进来」，多一层检查只是白付。
+    // 调用方仅对含百分号的输入调用此函数。
     let u = undef(py)?;
     if v.is_exact_instance_of::<PyString>() {
-        // 孤立代理项取不到 Rust String —— 回退让 Python 原样透传（它不会抛）。
+        // 孤立代理项回退到 Python 以保留原样透传。
         let s = match v.extract::<String>() {
             Ok(s) => s,
             Err(_) => return Ok(py.None()),
@@ -330,7 +308,7 @@ pub fn o_ud(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         };
     }
     if v.is_instance_of::<pyo3::types::PyBytes>() {
-        // bytes 入参：`unquote` 直接整体 `_unquote_impl(...).decode(...)`，不切段。
+        // 字节输入整体进行严格 UTF-8 解码。
         let raw = match v.extract::<Vec<u8>>() {
             Ok(b) => b,
             Err(_) => return Ok(py.None()),
@@ -340,21 +318,13 @@ pub fn o_ud(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
             None => Ok(u.clone().unbind()),
         };
     }
-    // bytearray 在 Python 侧抛 TypeError（`str.split` 收到 bytes 分隔符），
-    // 其他类型同样落异常 → undefined；一律回退，让 Python 自己决定。
+    // 其他类型交由 Python 处理异常与空值语义。
     Ok(py.None())
 }
 
-// ================================================================ $formatBase
-//
-// **接线采用「体内窄门控」，不是无条件调用**（见 dcg/runtime.py 的 `_fb`）。
-// 实现本身正确（35 基数 × 8 值对拍 0 不一致），但基线会随纯 Python 侧优化而变：
-// 纯 Python 版改成 `format()` 分派后，基数 2/8/10/16 走 C 实现，Rust 反而输
-// （radix 2 大数 0.39–0.56×，radix 10 大数 0.52–0.62×）；而 31 个无 C 格式化码的
-// 冷门基数上 Rust 稳定 2.0–6.2×。所以接线必须按基数 + 数值规模双重门控。
-// 别把这段注释当成「已无条件接线」——也不要把 fb 从导出集合删掉。
+// 此处实现整数基数转换，调用方负责按输入范围启用加速。
 
-/// `int(v)` 的十进制转基数串：`digits` 小写，`mag == 0` 时是 `"0"`。
+/// 将非负整数转换为小写基数字符串；零返回空串。
 fn fb_digits(mag: u128, radix: u32) -> String {
     const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut buf: Vec<u8> = Vec::new();
@@ -367,7 +337,7 @@ fn fb_digits(mag: u128, radix: u32) -> String {
     String::from_utf8(buf).unwrap_or_else(|_| "0".to_string())
 }
 
-/// `_num(v)`：精确 int（非 bool）或精确 float，且能落进 i128 才算。
+/// 提取能表示为 `i128` 的精确 int 或 float。
 fn fb_int(v: &Bound<'_, PyAny>) -> Result<Option<i128>, ()> {
     if v.is_exact_instance_of::<PyInt>() {
         return Ok(v.extract::<i128>().ok());
@@ -394,9 +364,7 @@ fn fb_int(v: &Bound<'_, PyAny>) -> Result<Option<i128>, ()> {
 #[pyo3(name = "fb")]
 #[pyo3(signature = (*args))]
 pub fn o_fb(py: Python<'_>, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-    // 用 `*args` 而不是 `Option<&Bound<PyAny>>`：必须区分「没传 radix」（Python 默认
-    // 10）和「显式传 None」（`_num(None)` 为假 → undefined）。`Option` 在 pyo3 里
-    // 两者都塌成 `None`，会造成 `_fb(v, None)` 与 Python 分叉。
+    // 保留参数个数以区分省略 radix（默认 10）与显式 None（undefined）。
     let u = undef(py)?;
     let nargs = args.len();
     if nargs == 0 || nargs > 2 {
@@ -427,7 +395,7 @@ pub fn o_fb(py: Python<'_>, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
     Ok(str_py(py, &out))
 }
 
-// ================================================================ $zip
+// ---------------- 序列与复制 ----------------
 
 #[pyfunction]
 #[pyo3(name = "zp")]
@@ -456,7 +424,6 @@ pub fn o_zp(py: Python<'_>, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
     Ok(out.into_any().unbind())
 }
 
-// ================================================================ $clone
 
 fn deep_copy<'py>(
     py: Python<'py>,
@@ -499,13 +466,7 @@ pub fn o_cl(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     }
 }
 
-// ================================================================ $match（已移除）
-//
-// `$match` 曾有 Rust 实现（`o_mt`），实测 0.56–0.68×：内部仍走 CPython 的
-// `rx.call_method1("finditer")` 匹配，每个命中再 3 次 FFI 跨调用，全是胶水开销。
-// 2.2.5 已从 Rust 源码删除；除非把正则引擎本身搬进 Rust，否则不要再实现。
-
-// ================================================================ 日历工具
+// ---------------- 日期换算 ----------------
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -531,7 +492,7 @@ const WEEKDAYS: [&str; 7] = [
     "Sunday",
 ];
 
-/// 1970-01-01 起的天数 -> (年, 月, 日)（Howard Hinnant 的 civil_from_days）。
+/// 将 Unix epoch 起的天数转换为年月日。
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -545,7 +506,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// (年, 月, 日) -> 1970-01-01 起的天数。
+/// 将年月日转换为 Unix epoch 起的天数。
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -571,7 +532,7 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
-// ================================================================ $fromMillis
+// ---------------- 毫秒时间戳 ----------------
 
 struct Civil {
     year: i64,
@@ -583,7 +544,7 @@ struct Civil {
     micro: i64,
 }
 
-/// `datetime.fromtimestamp(ms/1000.0, timezone.utc)` 的窄域等价物。
+/// 将毫秒时间戳转换为 UTC 民用时间的受限等价实现。
 fn millis_to_civil(ms_f: f64) -> Option<Civil> {
     if !ms_f.is_finite() {
         return None;
@@ -779,7 +740,7 @@ pub fn o_fms(
     Ok(str_py(py, &out))
 }
 
-// ================================================================ $toMillis
+// ---------------- ISO 时间戳解析 ----------------
 
 fn parse_ascii_digits(b: &[u8], mut i: usize, count: usize, min_count: usize) -> Option<(i64, usize)> {
     let start = i;
@@ -942,7 +903,7 @@ pub fn o_tms(py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(PyInt::new(py, base + ms_part).into_any().unbind())
 }
 
-// ================================================================ 英文数字
+// ---------------- 英文数字转换 ----------------
 
 const ONES_EN: [&str; 20] = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -1054,7 +1015,7 @@ fn title_ascii(s: &str) -> String {
     out
 }
 
-// ================================================================ $formatInteger
+// ---------------- 整数格式化与解析 ----------------
 
 const ROMAN: [(i64, &str); 13] = [
     (1000, "M"),
@@ -1129,7 +1090,7 @@ fn roman_parse(s: &str) -> Option<i64> {
     Some(total)
 }
 
-/// 十进制 picture 的合法性检查 + (width, mand)；非法返回 `None`（Python 侧 UNDEF）。
+/// 校验十进制格式并返回宽度、必需位数和分组标记，非法输入返回 `None`。
 fn dec_picture(picture: &str, allow_dot: bool) -> Option<(usize, usize, bool)> {
     if picture.is_empty() {
         return None;
@@ -1167,8 +1128,7 @@ pub fn o_fgi(
     if v.is_exact_instance_of::<PyBool>() {
         return Ok(u.clone().unbind());
     }
-    // 不能复用 `as_num`：它把「不是数值」与「超出 i128」都折叠成 `None`，
-    // 而前者在 Python 侧是 UNDEF、后者有任意精度能正常算。类型不对 → UNDEF；溢窄域 → 回退。
+    // 分别处理非数值和超出 i128 窄域的值，避免将它们错误地折叠为同一结果。
     let n: i128 = if v.is_exact_instance_of::<PyInt>() {
         match v.extract::<i128>() {
             Ok(i) => i,
@@ -1240,7 +1200,6 @@ pub fn o_fgi(
     Ok(str_py(py, &out))
 }
 
-// ================================================================ $parseInteger
 
 #[pyfunction]
 #[pyo3(name = "pgi")]
@@ -1366,7 +1325,7 @@ pub fn o_pgi(
     Ok(PyInt::new(py, if neg { -n } else { n }).into_any().unbind())
 }
 
-// ================================================================ $formatNumber
+// ---------------- 数值格式化 ----------------
 
 fn fnm_split(picture: &str) -> Vec<String> {
     let cs: Vec<char> = picture.chars().collect();
@@ -1476,7 +1435,7 @@ fn fnm_group(digits: &str, ipat: &str) -> String {
     out.join(",")
 }
 
-/// 输入是「最短往返表示」的十进制数字串，与 Python 侧 `_DEC(repr(abs(val)))` 相同，故 HALF_EVEN 逐位等价。
+/// 对最短往返十进制表示执行逐位等价于 HALF_EVEN 的舍入。
 fn round_dec(ip: &str, fp: &str, max_f: usize) -> Option<(String, String)> {
     let mut all: Vec<u8> = Vec::with_capacity(ip.len() + fp.len() + 1);
     for c in ip.bytes() {
@@ -1594,7 +1553,7 @@ fn fnm_num(v: &FnmVal, sub: &SubPic) -> Option<String> {
         FnmVal::I(i) => {
             let x = i.checked_mul(sub.scale)?;
             if x.unsigned_abs() >= 10u128.pow(21) {
-                // Python 的 `abs(val) >= 1e21` 分支走 `repr(float(val))`
+                // Python 对绝对值至少为 1e21 的输入使用 `repr(float(val))`
                 return None;
             }
             (x.unsigned_abs().to_string(), String::new())
@@ -1603,7 +1562,7 @@ fn fnm_num(v: &FnmVal, sub: &SubPic) -> Option<String> {
             let scaled = f * (sub.scale as f64);
             let a = scaled.abs();
             if !a.is_finite() || a >= 1.0e21 {
-                // Python 走 `repr(float(val))` 分支，指数形态不复刻
+                // Python 的指数表示分支不在此处复刻
                 return None;
             }
             // Rust 的 `Display` 与 Python 的 `repr` 都取最短往返十进制表示
@@ -1695,9 +1654,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 // ---------------------------------------------------------------- 单元测试
-//
-// 只测不依赖 Python 运行时的那部分（纯字节/整数算法）：`cargo test` 因此不需要
-// 初始化解释器，CI 上也能直接跑。跨语言逐值对拍在 `_tmp/` 的 Python 脚本里做。
 
 #[cfg(test)]
 mod tests {

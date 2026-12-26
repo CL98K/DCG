@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · jx 政策层。
-"""
+"""Define supported function sets and rejection policies for row compilation."""
 from __future__ import annotations
 
 __all__ = [
@@ -16,10 +15,10 @@ __all__ = [
 
 
 class Unsupported(Exception):
-    """不能逐行编译的结构 / 函数。
-"""
+    """A feature cannot be compiled independently for each input row."""
 
     def __init__(self, feature: str, loc=None, msg: str | None = None):
+        """保存被拒绝特性、源码位置和可选说明。"""
         super().__init__(feature, loc, msg)
         self.feature = feature
         self.loc = loc
@@ -27,9 +26,11 @@ class Unsupported(Exception):
 
     @property
     def col(self):
+        """返回源码列号；位置未知时返回 ``None``。"""
         return None if self.loc is None else self.loc[1]
 
     def __str__(self) -> str:
+        """格式化拒绝原因，并在已知时附上源码位置。"""
         if self.loc is None:
             where = ""
         else:
@@ -114,10 +115,9 @@ def is_row_func(name: str) -> bool:
 
 
 def rejection_reason(name: str) -> str | None:
-    """函数名若必须永久拒绝，返回原因；否则返回 ``None``。
-"""
+    """Return the permanent rejection reason for a function name, if any."""
     n = _norm(name)
-    if n in STRUCTURAL:  # 见 docstring：对正常输入不可达，保留原因已在上面写明
+    if n in STRUCTURAL:  # 对正常输入不可达，保留原因已在上面写明
         return STRUCTURAL[n][1]
     if n == "$eval":
         return STRUCTURAL["eval"][1]
@@ -125,8 +125,10 @@ def rejection_reason(name: str) -> str | None:
 
 
 def is_higher_order(name: str) -> bool:
+    """判断函数名是否属于高阶函数集合。"""
     return _norm(name) in HIGHER_ORDER
 
 
 def is_nondeterministic(name: str) -> bool:
+    """判断函数名是否属于非确定性函数集合。"""
     return _norm(name) in NONDETERMINISTIC

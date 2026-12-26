@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · JSONata -> 契约 的纯 tuple IR。
-"""
+"""Validate JSONata and Python segments, then emit the compiler's tuple IR."""
 from __future__ import annotations
 
 import ast as pyast
@@ -42,14 +41,14 @@ PY_SAFE_MODULES = frozenset(
     }
 )
 
-#: 段内 ``$.`` 链的**切分正则**与解析都来自 :mod:`dcg.jx.paths`（唯一权威）。
+#: Path matching and validation share the helpers in ``dcg.jx.paths``.
 RESERVED_PREFIX = "__jx"
 _PY_PLACEHOLDER = "__jx_f"
-#: 反引号段里的裸 `$`（= 当前行本身）。Python 写不出裸 `$`，用占位名过 `ast.parse`。
+#: The placeholder lets Python parsing represent a bare `$` row reference.
 _PY_ROW_PLACEHOLDER = "__jx_row"
-#: 行模式里的 `$变量` 简写（`$upper(x)`）：没有变量作用域，占位后由下面统一报错。
+#: Mark `$name` references because row expressions have no variable scope.
 _PY_VAR_MARK = "__jx__var"
-#: 报错时把上面那个占位符换回来的映射（占位符本身是合法标识符，能过 ``ast.parse``）。
+#: This marker survives Python parsing so invalid variable references can be reported.
 _PY_VAR_MARK_TXT = "${"
 
 try:  # pragma: no cover - 依解释器实现
@@ -61,8 +60,7 @@ PY_SAFE_GLOBALS = frozenset(dir(_builtins)) | PY_SAFE_MODULES
 
 
 def split_chain(chain: str, loc=None):
-    """链文本 -> 段序列（``[5, "a", 1]``）——。
-"""
+    """Parse a path chain and reject malformed segments."""
     segs = parse_chain(chain)
     if segs is None:
         raise Unsupported(
@@ -74,8 +72,7 @@ def split_chain(chain: str, loc=None):
 
 
 def parse_path_chain(chain: str, loc=(1, 1)):
-    """链文本（``"5.a.1"``，**不含**前导 ``$.``）-> 契约 的 IR。
-"""
+    """Compile a chain without ``$.`` into root-based index IR."""
     segs = split_chain(chain, loc)
     if loc is None:
         root_loc = seg_loc = None
@@ -86,12 +83,12 @@ def parse_path_chain(chain: str, loc=(1, 1)):
 
 
 def chain_ir(chain: str, loc=None):
-    """同 :func:`parse_path_chain`；``loc=None`` 时所有 loc 为 ``None``（结构对比用）。"""
+    """Return root-based chain IR, optionally without source locations."""
     return parse_path_chain(chain, loc)
 
 
 def _target_names(target) -> set:
-    """收集赋值目标里的全部标识符名（推导式 `for a, b in ...` 这类解包也算）。"""
+    """Collect every name bound by an assignment target."""
     out = set()
     for node in pyast.walk(target):
         if isinstance(node, pyast.Name):
@@ -100,7 +97,7 @@ def _target_names(target) -> set:
 
 
 def _args_names(args) -> set:
-    """收集 lambda 形参名（含 posonly / kwonly / vararg / kwarg）。"""
+    """Collect positional, keyword-only, and variadic parameter names."""
     out = set()
     for a in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
         out.add(a.arg)
@@ -112,8 +109,7 @@ def _args_names(args) -> set:
 
 
 def analyze_py_segment(source: str, loc=None):
-    """校验反引号段并抽出 ``free_field_names``。
-"""
+    """Validate an inline Python segment and return its source and free field names."""
     if not isinstance(source, str):
         raise TypeError(f"反引号段必须是 str，收到 {type(source).__name__}")
     if RESERVED_PREFIX in source:
@@ -135,7 +131,7 @@ def analyze_py_segment(source: str, loc=None):
     chunks.append(source[pos:])
     parse_src = "".join(chunks)
 
-    # 裸 `$`（当前行本身）在 Python 里不是合法表达式，换成占位符；发射时 codegen
+    # Replace bare `$` before parsing, then restore its row-reference meaning later.
     parse_src = re.sub(r"\$(?=[A-Za-z_])", _PY_VAR_MARK, parse_src)
     parse_src = parse_src.replace("$", _PY_ROW_PLACEHOLDER)
 
@@ -149,7 +145,7 @@ def analyze_py_segment(source: str, loc=None):
         ) from None
 
     placeholders = {f"{_PY_PLACEHOLDER}{i}" for i in range(len(names))}
-    # 反向兜底：`$` 后面若跟了一个**不在安全全局里**的标识符，说明用户在反引号段里写了
+    # Reject variable-like markers that did not form supported field references.
     for node in pyast.walk(tree):
         if isinstance(node, pyast.Name) and isinstance(node.ctx, pyast.Load):
             if node.id.startswith(_PY_VAR_MARK):
@@ -158,7 +154,7 @@ def analyze_py_segment(source: str, loc=None):
                     loc,
                     "行模式没有变量作用域：字段写 $.名称，当前行本身就是裸 $",
                 )
-    # 推导式 / lambda 的**局部绑定名**不是字段引用：`[r for r in $]` 里的 `r` 是
+    # Comprehension and lambda bindings are local names, not field references.
     shadowed = set()
     for node in pyast.walk(tree):
         if isinstance(node, (pyast.ListComp, pyast.SetComp, pyast.GeneratorExp,
@@ -175,7 +171,7 @@ def analyze_py_segment(source: str, loc=None):
             if node.id in shadowed:
                 continue
             if node.id == _PY_ROW_PLACEHOLDER:
-                # 裸 `$` 不是字段引用，也不该被当成裸名登记（它由 codegen 还原成行对象）。
+                # The bare-row placeholder is restored by code generation, not a field name.
                 continue
             bare.append((node.lineno, node.col_offset, node.id))
     for _, _, name in sorted(bare):
@@ -188,11 +184,11 @@ def analyze_py_segment(source: str, loc=None):
 _BLOCK_PLACEHOLDER = "__jxq"
 
 _BLOCK_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-#: 块内反引号段的占位符（``__jxbt0``/``__jxbacktick``）：能通过 ``ast.parse``。
+#: Backtick placeholders use valid Python identifiers for syntax validation.
 _BT_TOKEN_RE = re.compile(rf"{RESERVED_PREFIX}(?:backtick|bt\d+)")
-#: 块内裸 ``$``（= 当前行 / 整份数据本身）的占位符：名字校验放行，发射时还原成
+#: The bare-dollar placeholder is allowed during name checks and restored during emission.
 _PY_BLOCK_DOLLAR = "__jxdollar"
-#: 块内 `$` 的三种形态：`$$`（整篇文档，行模式无意义）、`$变量`（行模式无作用域）。
+#: These patterns identify unsupported document-root and variable references.
 _DOUBLE_DOLLAR_RE = re.compile(r"\$\$")
 _VAR_DOLLAR_RE = re.compile(r"\$[A-Za-z_]")
 _BARE_DOLLAR_RE = re.compile(r"\$(?![A-Za-z_0-9$])")
@@ -200,7 +196,7 @@ _LET_RE = re.compile(r"let[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=(?!=)")
 _RETURN_RE = re.compile(r"return\b")
 _ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*[ \t]*=(?!=)|[A-Za-z_][A-Za-z0-9_]*[ \t]*[-+*/%@&|^]=")
 
-#: 块内**禁止**的语句起始关键字 -> ``(feature, msg)``。
+#: Map forbidden statement keywords to their rejection details.
 BLOCK_DENIED = {
     "import": ("块内禁止 import", "需要模块请在生成码模块级 import"),
     "from": ("块内禁止 import", "需要模块请在生成码模块级 import"),
@@ -225,12 +221,12 @@ BLOCK_DENIED = {
     "match": ("块内不支持 match", "契约 §3.7 能力边界"),
 }
 
-#: 块内额外禁止的全局名：``import`` 语句被禁，``__import__`` 不能成为后门。
+#: Block imports are denied, including calls through ``__import__``.
 _BLOCK_DENIED_GLOBALS = frozenset({"__import__"})
 
 
 def _py_pos_in(body: str, offset: int, loc):
-    """块体内偏移 -> **块内真实行列**（``loc`` = 块体首字符的 (line, col)）。"""
+    """Convert a block offset to its absolute source location."""
     if loc is None:
         return None
     head = body[:offset]
@@ -260,8 +256,7 @@ def _py_skip_string(text: str, i: int) -> int:
 
 
 def _split_block_statements(body: str, loc=None):
-    """按**顶层** ``;`` 切分块内语句（字符串/注释/括号里的 ``;`` 不算）。
-"""
+    """Split statements on top-level semicolons, ignoring strings, comments, and nesting."""
     out = []
     start = 0
     depth = 0
@@ -301,8 +296,7 @@ def _split_block_statements(body: str, loc=None):
 
 
 def _py_strip_leading(raw: str):
-    """去掉语句开头的空白与 ``#`` 注释，返回 ``(文本, 相对偏移)``。
-"""
+    """Strip leading whitespace and comments while preserving the relative offset."""
     i = 0
     n = len(raw)
     while i < n:
@@ -321,7 +315,7 @@ def _py_strip_leading(raw: str):
 
 
 def _py_bound_names(tree) -> set:
-    """表达式里**由自身绑定**的名字（推导式/生成器变量、lambda 形参、海象赋值）。"""
+    """Collect names bound by comprehensions, lambdas, and assignment expressions."""
     bound = set()
     for node in pyast.walk(tree):
         if isinstance(node, pyast.comprehension):
@@ -342,12 +336,13 @@ def _py_bound_names(tree) -> set:
 
 
 def _py_find_ident(text: str, name: str) -> int:
+    """返回标识符在源码中的首次匹配位置。"""
     m = re.search(r"(?<![\w.])%s(?![\w])" % re.escape(name), text)
     return m.start() if m else 0
 
 
 def _py_rename_locals(text: str, mapping: dict) -> str:
-    """把 ``let`` 局部名换成 ``__jx_<块序号>_<名>``（字符串/注释/属性名不动）。"""
+    """Rename local let bindings without changing strings, comments, or attributes."""
     if not mapping:
         return text
     out = []
@@ -381,21 +376,20 @@ def _py_rename_locals(text: str, mapping: dict) -> str:
 
 
 def _py_restore_chains(text: str, free) -> str:
-    """占位符 -> 原样的 ``$.链``（倒序替换，避免 ``__jxq1`` 吃掉 ``__jxq10``）。"""
+    """Restore field chains in reverse order to avoid partial placeholder matches."""
     for i in range(len(free) - 1, -1, -1):
         text = text.replace(f"{_BLOCK_PLACEHOLDER}{i}", f"$.{free[i]}")
     return text
 
 
 def _split_backtick_segments(text: str):
-    """把表达式里的反引号段抽成占位符，返回 ``(segments, masked)``。
-"""
+    """Mask backtick segments and return their contents with the masked source."""
     segments: list[str] = []
     out = []
     i = 0
     while i < len(text):
         c = text[i]
-        # Python 字符串字面量里的反引号是普通字符（`return 'a`b'`），不是段。
+        # Backticks inside Python strings are ordinary characters.
         if c in "\"'":
             end = _py_skip_string(text, i)
             if end < 0:
@@ -422,6 +416,7 @@ def _bt_token(i: int, kind: str = "bt") -> str:
 
 
 def _restore_backtick_segments(text: str, segments) -> str:
+    """将反引号段占位符还原为原始文本。"""
     for i, seg in enumerate(segments):
         text = text.replace(_bt_token(i), "`" + seg + "`")
     return text
@@ -433,8 +428,7 @@ def _bt_mark(text: str) -> str:
 
 
 def _scan_backtick_segment(text: str, i: int):
-    """从 ``i``（`` ` `` 之后）扫到未转义的收尾反引号，返回 ``(segment, end_index)``。
-"""
+    """Scan to the next unescaped backtick and return the segment and end offset."""
     out = []
     while i < len(text):
         c = text[i]
@@ -450,14 +444,13 @@ def _scan_backtick_segment(text: str, i: int):
 
 
 def _py_block_expr(text: str, offset: int, body: str, loc, mapping, let_names, free) -> str:
-    """校验块内一条表达式，返回**占位符形态**（已验证）的可发射源码。
-"""
+    """Validate one block expression and return its masked emit-ready source."""
     segments, masked = _split_backtick_segments(text)
     whole_segment = False
     if segments and masked.strip() == _bt_token(0):
         whole_segment = True
         masked = _bt_mark(text)
-    # 段内容本身可能是 `$`（= 当前行/整份数据本身），掩码阶段不该看进去。
+    # Keep segment contents masked while scanning field references.
     chunks = []
     pos = 0
     for m in FIELD_REF.finditer(masked):
@@ -472,7 +465,7 @@ def _py_block_expr(text: str, offset: int, body: str, loc, mapping, let_names, f
     chunks.append(masked[pos:])
     masked = "".join(chunks)
 
-    # 裸 `$`：块内表示「当前行 / 整份数据本身」，与反引号段同口径。
+    # Treat bare `$` in a block like the inline Python row reference.
     if _DOUBLE_DOLLAR_RE.search(masked):
         raise Unsupported(
             "代码块里的 $ 引用",
@@ -524,11 +517,11 @@ def _py_block_expr(text: str, offset: int, body: str, loc, mapping, let_names, f
                 "",
             )
     out = _py_rename_locals(masked, mapping)
-    # 反引号段一律还原成 `` `段内容` ``（含空段 / `$` 段），交给 codegen 的
+    # Restore backtick segments for the downstream code generator.
     out = _restore_backtick_segments(out, segments)
     if whole_segment:
         out = out.replace(_bt_mark(text), "`" + segments[0] + "`", 1)
-    # 裸 `$` 统一还原成等价的反引号段 `` `$` ``：块内它就是「当前行 / 整份数据本身」。
+    # Restore bare `$` as the row-reference segment.
     return out.replace(_PY_BLOCK_DOLLAR, "`$`")
 
 
@@ -538,8 +531,7 @@ def _restore_dollar_in_block(text: str) -> str:
 
 
 def compile_py_block(source: str, loc=None, block_index: int = 0):
-    """``py{ ... }`` 多语句代码块 -> ``("pyblock", stmts_source, [free], loc)``。
-"""
+    """Validate a ``py{...}`` block and return emitted statements and free field names."""
     if not isinstance(source, str):
         raise TypeError(f"py{{}} 代码块必须是 str，收到 {type(source).__name__}")
     if RESERVED_PREFIX in source:
@@ -626,15 +618,15 @@ def compile_py_block(source: str, loc=None, block_index: int = 0):
     )
     masked_src = "\n".join(lines)
 
-    # 反引号段不是合法 Python，`mode="exec"` 校验前要先换成标识符占位符
+    # Mask backtick segments before validating the statement sequence as Python.
     _segs, for_check = _split_backtick_segments(masked_src)
-    try:                                   # 契约：mode="exec"
+    try:
         whole = pyast.parse(for_check, mode="exec")
     except SyntaxError as e:
         raise Unsupported(
             "代码块 Python 语法错误", loc, f"{e.msg}（语句序列 mode=exec 校验）"
         ) from None
-    for node in pyast.walk(whole):         # 
+    for node in pyast.walk(whole):
         if isinstance(node, (pyast.Import, pyast.ImportFrom)):
             raise Unsupported(
                 "块内禁止 import", loc, "需要模块请在生成码模块级 import"
@@ -644,7 +636,7 @@ def compile_py_block(source: str, loc=None, block_index: int = 0):
 
 # ---------------------------------------------------------------------------
 def _short(x) -> str:
-    """给错误信息用的一小段源码摘要（供 :func:`_seg` / :func:`_describe`）。"""
+    """Return a compact source-like representation for diagnostics."""
     if isinstance(x, list):
         return "[" + ",".join(_short(i) for i in x) + "]"
     if isinstance(x, str):
@@ -661,6 +653,7 @@ def _short(x) -> str:
 
 
 def _seg_show(seg) -> str:
+    """Format one path segment as a field or index."""
     if isinstance(seg, str):
         return f".{seg}"
     if isinstance(seg, int):
@@ -669,7 +662,7 @@ def _seg_show(seg) -> str:
 
 
 def _describe(node) -> str:
-    """给错误信息用的一行 AST 摘要。"""
+    """Return a one-line AST summary for diagnostics."""
     if isinstance(node, list):
         return "[" + ",".join(_describe(x) for x in node) + "]"
     if not isinstance(node, tuple) or not node:
@@ -694,7 +687,7 @@ _RX_FLAGS = frozenset("imsx")
 
 
 def _rx_node(text, loc):
-    """`/pattern/flags` -> `("rx", pattern, flags, loc)`（只认 imsx 四个标志）。"""
+    """Parse a regex literal and accept only the supported flags."""
     body = text[1:]
     end = body.rfind("/")
     if end < 0:
@@ -710,7 +703,7 @@ def _rx_node(text, loc):
 
 
 def _higher_order(fname, args, loc, registry, state):
-    """B 类高阶函数：第一个实参逐行求值，其余必须是函数字面量（编成 lambda IR）。"""
+    """Emit higher-order calls after validating callback shape and arity."""
     if fname == "$sort" and len(args) == 1:
         return ("call", fname, [_emit(args[0], registry, state)], loc)
     if len(args) < 2:
@@ -737,6 +730,7 @@ def _higher_order(fname, args, loc, registry, state):
 
 
 def _emit(node, registry, state=None):
+    """递归将解析 AST 节点转换为编译器中间表示。"""
     if state is None:
         state = {"blocks": 0}
     tag = node[0]
@@ -745,7 +739,7 @@ def _emit(node, registry, state=None):
         return ("lit", node[1], node[2])
 
     if tag == "name":
-        # JSONata 裸标识符 = 上下文路径 = 字段（DCG 的行对象就是上下文）
+        # Bare names resolve to fields in the current row context.
         return ("field", node[1], node[2])
 
     if tag == "py":
@@ -753,7 +747,7 @@ def _emit(node, registry, state=None):
         return ("py", source, free, node[2])
 
     if tag == "pyblock":
-        # 多语句块是**语句序列**，不是表达式：用独立节点 ("pyblock", ...)，由 codegen
+        # Compile a block as a statement sequence with its own IR node.
         seq = state["blocks"]
         state["blocks"] += 1
         source, free = compile_py_block(node[1], node[2], seq)
@@ -790,7 +784,7 @@ def _emit(node, registry, state=None):
     if tag == "object":
         pairs = []
         for key, val in node[1]:
-            # 键必须是字符串字面量：`{expr: expr}` 是 JSONata 的分组构造。
+            # Non-string keys denote grouping syntax and are rejected.
             if key[0] != "lit" or not isinstance(key[1], str):
                 raise Unsupported(
                     "分组/聚合 {..}",
@@ -800,7 +794,7 @@ def _emit(node, registry, state=None):
         return ("object", pairs, node[2])
 
     if tag in ("path", "index"):
-        # `path` 是右结合链（`$.5.a` 解析成 `($ . (5 . a))`），`index` 是后缀链。
+        # Flatten right-associated paths and postfix indexes before emitting them.
         head, segs = _flatten(node, registry)
         if not segs:
             return _emit(head, registry, state)
@@ -820,7 +814,7 @@ def _emit(node, registry, state=None):
                 raise Unsupported("$$ 文档根", loc, "行模式没有整篇文档，只有当前行")
             fname = raw
         elif callee[0] == "name":
-            # 真实 schema 里的 `str($.x)`：只有 policy.BARE_CALL_ALIASES 里的裸名
+            # Resolve only the supported bare-name aliases used by schemas.
             alias = BARE_CALL_ALIASES.get(callee[1])
             if alias is None:
                 raise Unsupported(f"{callee[1]}()", loc, "只有 $ 函数可以被调用")
@@ -828,7 +822,7 @@ def _emit(node, registry, state=None):
         else:
             raise Unsupported(f"{_describe(callee)}()", loc, "只有 $ 函数可以被调用")
 
-        # ---- 先判归属，再 emit 实参（原型坑 b）----
+        # Classify the function before emitting arguments to preserve rejection order.
         if fname == "$position":
             if not state.get("in_func"):
                 raise Unsupported(
@@ -840,7 +834,7 @@ def _emit(node, registry, state=None):
             raise Unsupported(fname, loc, reason)
 
         if fname in HIGHER_ORDER:
-            # `$sort(array)` 是 A 类行内函数；只有带比较器的两参形态才是高阶。
+            # A one-argument sort is row-wise; comparator forms are higher-order.
             if not (fname == "$sort" and len(args) == 1):
                 return _higher_order(fname, args, loc, registry, state)
 
@@ -853,7 +847,7 @@ def _emit(node, registry, state=None):
                 "不在任何能力表内")
 
         if fname == "$match":
-            # 2.2.2：`$match(str, /re/[, limit])`，第二实参**必须**是正则字面量。
+            # Require a regex literal as the second `$match` argument.
             if not 2 <= len(args) <= 3 or args[1][0] != "re":
                 raise Unsupported(
                     "$match(...)", loc,
@@ -867,7 +861,7 @@ def _emit(node, registry, state=None):
         return ("call", fname, ir_args, loc)
 
     if tag == "re":
-        # 独立正则字面量（`$match` 的实参由 call 分支单独放行）
+        # Regex literals are allowed only through the `$match` call branch.
         raise Unsupported(STRUCTURAL["regex"][0], node[2],
                           STRUCTURAL["regex"][1])
 
@@ -884,8 +878,7 @@ def _emit(node, registry, state=None):
 
 
 def _flatten(node, registry):
-    """把 `path` / 后缀 `index` 链拉平成 ``(基座节点, [段])``，段按源码顺序。
-"""
+    """Flatten path and index nodes into a base and ordered segments."""
     tag = node[0]
     if tag == "path":
         head, segs = _flatten(node[1], registry)
@@ -910,15 +903,14 @@ def _flatten(node, registry):
         elif idx[0] == "var" and idx[1] in ("$", "$$"):
             raise Unsupported(f"不支持的路径 {_describe(node)}", node[3], STRUCTURAL["path"][1])
         else:
-            # 字面量下标（含带引号的字符串键）与**裸名**下标一律走动态下标。
+            # Route non-integer indexes through dynamic index evaluation.
             segs = segs + [("dyn", idx)]
         return head, segs
     return node, []
 
 
 def _apply_segs(head, segs, registry, loc, state=None):
-    """从 `$` 基座按段重建下标链（`$.5.a.1`、`$.a.b`、`$.5.a.1.b` 都允许）。
-"""
+    """Require a root variable and build its index chain."""
     if not (head[0] == "var" and head[1] == "$"):
         raise Unsupported(f"不支持的路径 ${_short(segs)}", loc, STRUCTURAL["path"][1])
     return _chain(("root", head[2]), segs, registry, loc, state=state)
@@ -935,7 +927,7 @@ def _chain(base, segs, registry, loc, state=None):
         elif isinstance(seg, int):
             cur = ("index", cur, ("lit", seg, loc), loc)
         elif isinstance(seg, tuple) and seg and seg[0] == "dyn":
-            # 契约：动态下标统一成 ("index", base, <任意 IR>, loc)。
+            # Dynamic indexes carry their emitted expression as the index IR.
             cur = ("index", cur, _emit(seg[1], registry, state), loc)
         else:
             raise Unsupported(f"路径段非法 {_short(seg)}", loc, STRUCTURAL["path"][1])
@@ -944,13 +936,12 @@ def _chain(base, segs, registry, loc, state=None):
 
 # ---------------------------------------------------------------------------
 def compile_ast(node, *, registry=None) -> tuple:
-    """jx AST（``parser.parse_expr`` 的产物）-> 契约 的 IR。"""
+    """Compile a parsed JX AST into tuple IR."""
     return _emit(node, registry, {"blocks": 0})
 
 
 def compile_expr(src: str, *, loc_base=(1, 1), registry=None) -> tuple:
-    """JSONata 源码 -> 契约 的 IR。
-"""
+    """Tokenize, parse, and compile a JSONata expression."""
     if not isinstance(src, str):
         raise TypeError(f"compile_expr() 需要 str，收到 {type(src).__name__}")
     try:

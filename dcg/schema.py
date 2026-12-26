@@ -1,12 +1,11 @@
-"""DCG v2 schema 校验。
-"""
+"""Validate and normalize DCG schemas."""
 
 import json
 import re
 
-#: 生成模块名前缀
+#: Module names must be valid Python identifiers.
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-#: FieldSpec 字段名（作为 Python 局部名必须合法，且不得与 helper 前缀撞车）
+#: Field names must be valid identifiers and avoid generated local names.
 FNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 TYPES = ("int64", "int32", "float64", "str", "bool", "list", "object", "any")
@@ -15,25 +14,25 @@ SHAPES = ("list", "dict", "index", "rows")
 VALUE_KEYS = ("value", "const", "expr")
 FIELD_KEYS = frozenset({
     "type", "optional", "default", "value", "const", "expr", "fields",
-    # `itype`：`type:"list"` 字段的**元素类型**声明（可选）。引擎的静态类型层
+    # `itype` optionally declares the element type of a list field.
     "itype",
-    # `aggregate=True`：`shape:"dict"` 下这个 object 字段是**列容器**——它的每个
+    # `aggregate=True` marks an object field as a column container for dict output.
     "aggregate",
 })
 TOP_KEYS = frozenset({"name", "input", "output", "out"})
 OUTPUT_KEYS = frozenset({"shape", "before", "after", "trace", "where",
                          "expand"})
 
-#: `output.before` / `output.after` 允许的**函数表达式前缀**。
+#: Prefixes distinguish output expressions from qualified function hooks.
 HOOK_EXPR = "="
 HOOK_FUNC = "@"
 
-#: 数值型下标等
+#: These patterns recognize named, bracketed, and numeric path segments.
 _SEG_NAMED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(.*)$")
 _SEG_BRACKET = re.compile(r"^\[(.*?)\](.*)$")
 _SEG_NUM = re.compile(r"^(\d+)(.*)$")
 
-#: 外部函数的限定名：`pkg.mod.fn`（至少一个点，每段都是合法标识符）
+#: External function names require multiple dot-separated identifiers.
 _QUALNAME_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
@@ -42,26 +41,29 @@ class SchemaError(ValueError):
     """带 JSON 路径的 schema 错误。"""
 
     def __init__(self, path, msg):
+        """保存错误路径和消息，并初始化异常文本。"""
         self.path = path
         self.msg = msg
         super().__init__(f"{path}: {msg}")
 
 
 def _err(path, msg):
+    """以带路径信息的 SchemaError 终止校验。"""
     raise SchemaError(path, msg)
 
 
 def _kid(path, key):
+    """将子键名拼接到现有 JSON 路径。"""
     return f"{path}.{key}" if path else key
 
 
 def _idx(path, i):
+    """将数组下标附加到 JSON 路径。"""
     return f"{path}[{i}]"
 
 
 def parse_value_path(src, path=""):
-    """把路径字符串解析成段元组：`("a", 0, "b")`。
-"""
+    """将 ``$`` 路径解析为字符串键与整数下标组成的元组。"""
     if isinstance(src, (tuple, list)):
         segs_out = []
         for seg in src:
@@ -109,11 +111,12 @@ def parse_value_path(src, path=""):
 
 
 def _check_type(spec, path):
+    """检查字段类型声明并返回合法类型名。"""
     if "type" not in spec:
         _err(path, '缺少必填键 "type"')
     t = spec["type"]
     if t not in TYPES:
-        # 与其它 `_err` 保持同一句式「必须是 <期望>，得到 <实际>」。
+        # Keep type errors consistent with the other validation messages.
         _err(_kid(path, "type"),
              f"必须是 {'/'.join(TYPES)} 之一，得到 {t!r}")
     return t
@@ -144,6 +147,7 @@ def _check_default(v, t, path):
 
 
 def _norm_field(name, spec, path):
+    """校验单个字段定义并生成规范化规格。"""
     if not isinstance(spec, dict):
         _err(path, f"字段定义必须是 object，得到 {type(spec).__name__}")
     unknown = set(spec) - FIELD_KEYS
@@ -224,6 +228,7 @@ def _norm_field(name, spec, path):
 
 
 def _check_fname(fname, path):
+    """检查字段名的标识符格式及生成代码保留名冲突。"""
     if not isinstance(fname, str) or not FNAME_RE.match(fname):
         _err(path, f"字段名必须是合法标识符，得到 {fname!r}")
     if fname in ("rows", "row", "r", "out", "ap", "_"):
@@ -231,8 +236,7 @@ def _check_fname(fname, path):
 
 
 def _norm_hook(out_cfg, key):
-    """规范化 `output.before` / `output.after` —— 两者都是**整体数据钩子**。
-"""
+    """将整体数据钩子规范化为表达式或限定函数名。"""
     raw = out_cfg.get(key, None)
     if raw is None:
         return None
@@ -276,8 +280,7 @@ def _normalized_value_path(spec, path):
 
 
 def _reject_normalized(schema):
-    """拒收 `validate` 自己返回的规范化内部形态。
-"""
+    """拒绝把内部规范化结果再次当作原始输入。"""
     if not isinstance(schema, dict):
         return
     _hint = ("收到 dcg.validate() 返回的规范化内部形态（{shape}），不是可信输入："
@@ -302,7 +305,7 @@ def _reject_normalized(schema):
 
 
 def validate(schema):
-    """校验并规范化 schema；非法形状抛 `SchemaError`（带 JSON 路径）。"""
+    """校验输入并返回规范化 schema；错误携带 JSON 路径。"""
     if not isinstance(schema, dict):
         _err("", f"schema 必须是 object，得到 {type(schema).__name__}")
     _reject_normalized(schema)
@@ -326,7 +329,7 @@ def validate(schema):
     if raw_src is None:
         inp = {"source": ()}
     else:
-        # `input.source` 是**行集合在输入数据里的路径**，语法与字段 `value`
+        # Parse the row-collection path with the field-value path grammar.
         inp = {"source": parse_value_path(raw_src, "input.source")}
 
     out_cfg = schema.get("output", None)
@@ -348,7 +351,7 @@ def validate(schema):
     trace = out_cfg.get("trace", False)
     if not isinstance(trace, bool):
         _err(_kid("output", "trace"), "必须是 bool")
-    # `before` / `after` 都是**整体数据钩子**。
+    # Normalize before and after as whole-data hooks.
     before = _norm_hook(out_cfg, "before")
     after = _norm_hook(out_cfg, "after")
 
@@ -371,13 +374,13 @@ def validate(schema):
         _check_fname(fname, "out.fields")
         fields[fname] = _norm_field(fname, fspec, _kid("out.fields", fname))
 
-    # `where`：逐行布尔表达式（行去留），作用在**输入行**上（与字段 `expr` 同作用域）
+    # Apply where as a per-row predicate in the input-row scope.
     where = out_cfg.get("where")
     if where is not None:
         if not isinstance(where, str) or not where.strip():
             _err("output.where", "必须是表达式字符串")
         where = where.strip()
-    # `expand`：把某个输出字段的数组展开成多行（1:N），只对行式形状有意义
+    # Expand one output array field into multiple rows for row-shaped outputs.
     expand = out_cfg.get("expand")
     if expand is not None:
         if not isinstance(expand, str) or not expand.strip():
@@ -406,9 +409,9 @@ def validate(schema):
     }
 
 
-# ---------------------------------------------------------------- 便捷访问
+# ---------------------------------------------------------------------------
 def value_source(spec):
-    """规范化 FieldSpec -> 取值二元组 `(kind, payload)`；kind in value/const/expr/fields。"""
+    """按优先级返回字段来源种类及其载荷。"""
     if "fields" in spec:
         return ("fields", spec["fields"])
     if "value" in spec:
@@ -419,6 +422,7 @@ def value_source(spec):
 
 
 def is_optional(spec):
+    """将字段规格的 optional 标记转换为布尔值。"""
     return bool(spec.get("optional"))
 
 

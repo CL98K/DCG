@@ -61,6 +61,7 @@ def canonical_json(schema: dict) -> str:
 
 
 def schema_sha1(schema: dict) -> str:
+    """Hash the canonical schema representation."""
     return hashlib.sha1(canonical_json(schema).encode("utf-8")).hexdigest()
 
 
@@ -90,14 +91,17 @@ def _chain(node):
 
 
 def _index_const_chain(node):
+    """Return a literal-only field path when the IR node is one."""
     return _chain(node)
 
 
 def _is_const(spec: dict) -> bool:
+    """Identify field specifications that provide a constant."""
     return "const" in spec
 
 
 def _has_free_data_ref(node) -> bool:
+    """Detect data references that prevent context-free evaluation."""
     stack = [node]
     while stack:
         n = stack.pop()
@@ -113,6 +117,7 @@ def _has_free_data_ref(node) -> bool:
 
 
 def _mentions_position(node, params) -> bool:
+    """Check whether a callback depends on its position argument."""
     if len(params) < 2:
         return _mentions_position_call(node)
     idx = params[1]
@@ -132,6 +137,7 @@ def _mentions_position(node, params) -> bool:
 
 
 def _mentions_position_call(node) -> bool:
+    """Find explicit position calls or nested lambdas in an IR tree."""
     stack = [node]
     while stack:
         n = stack.pop()
@@ -150,6 +156,7 @@ _BOOL_FUNCS = frozenset({"$exists", "$boolean", "$contains"})
 
 
 def _bool_valued(node) -> bool:
+    """Recognize IR forms whose result is guaranteed to be boolean."""
     if not isinstance(node, tuple) or not node:
         return False
     k = node[0]
@@ -168,13 +175,16 @@ def _bool_valued(node) -> bool:
 
 
 def _func_kind() -> str:
+    """Provide the shared kind label for callable expressions."""
     return "func"
 
 
 def _cycle_hint(deps: dict, names) -> str:
+    """Format one deterministic dependency cycle for validation errors."""
     subset = set(names)
 
     def dfs(n, stack):
+        """Follow dependencies until a name repeats or the branch ends."""
         if n in stack:
             i = stack.index(n)
             return " -> ".join(stack[i:] + [n])

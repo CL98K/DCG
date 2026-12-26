@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · JSONata 词法分析器。
-"""
+"""Tokenize JSONata expressions and preserve source locations."""
 from __future__ import annotations
 
 import re
@@ -9,10 +8,10 @@ from collections import namedtuple
 __all__ = ["TOKEN", "REGEX_LITERAL", "Token", "JxSyntaxError", "lex", "lex_tokens"]
 
 
-#: PRATT/IR 共用的记号载体。``col`` / ``line`` 已经是**绝对**坐标（含 loc_base 偏移）。
+#: Pratt parsing and IR share tokens with absolute line and column coordinates.
 Token = namedtuple("Token", "kind value col line")
 
-#: 定位坐标。契约 只承诺错误串里带列号，这里额外保留行号以便 loc_base 偏移。
+#: Locations retain lines for base offsets and columns for diagnostics.
 Loc = tuple  # (line, col)
 
 
@@ -20,11 +19,13 @@ class JxSyntaxError(SyntaxError):
     """词法/语法错误（不是政策拒绝）。``compile_expr`` 会把它翻译成 ``Unsupported``。"""
 
     def __init__(self, msg: str, loc=None):
+        """保存语法错误信息及可选源码位置。"""
         super().__init__(msg)
         self.msg = msg
         self.loc = loc
 
     def __str__(self) -> str:  # pragma: no cover - 只影响调试输出
+        """格式化错误消息，并在可用时附上行列位置。"""
         if self.loc:
             return f"第 {self.loc[0]} 行第 {self.loc[1]} 列: {self.msg}"
         return self.msg
@@ -61,8 +62,7 @@ def _advance(line: int, col: int, text: str):
 
 
 def _scan_py_block(src: str, i: int, loc) -> int:
-    """``src[i] == '{'``：返回与它配平的 ``}`` 下标；不配平抛 :class:`JxSyntaxError`。
-"""
+    """Return the matching brace index, or raise ``JxSyntaxError`` if unclosed."""
     depth = 0
     j = i
     n = len(src)
@@ -100,6 +100,7 @@ def _scan_py_block(src: str, i: int, loc) -> int:
 
 
 def _ends_expr(tok) -> bool:
+    """判断记号是否能结束表达式，用于区分除法与正则。"""
     if tok is None:
         return False
     if tok.kind in _ENDS_EXPR_KINDS:
@@ -108,6 +109,7 @@ def _ends_expr(tok) -> bool:
 
 
 def _tokenize(src: str, loc_base=(1, 1)):
+    """扫描源码生成记号，并记录带基准偏移的位置。"""
     if not isinstance(src, str):
         raise TypeError(f"lex() 需要 str，收到 {type(src).__name__}")
     base_line, base_col = loc_base
@@ -210,6 +212,5 @@ def lex_tokens(src: str, loc_base=(1, 1)):
 
 
 def lex(src: str):
-    """契约 的公开签名：``[(kind, value, col), ...]``（末元素为 ``('eof', '', col)``）。
-"""
+    """Return ``(kind, value, column)`` tuples, including a final EOF tuple."""
     return [(t.kind, t.value, t.col) for t in _tokenize(src)]

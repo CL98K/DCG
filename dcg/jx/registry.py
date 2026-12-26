@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · 用户函数注册表。
-"""
+"""Register user callables for deterministic compiler lookup and code generation."""
 from __future__ import annotations
 
 import builtins
@@ -15,17 +14,17 @@ _IMPORTABLE_QUALNAME = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
 class Registry:
-    """``$name -> callable`` 的确定性查表。"""
+    """Map function names to callables used by compiled expressions."""
 
     __slots__ = ("_fns",)
 
     def __init__(self):
+        """创建空的函数名到可调用对象映射。"""
         self._fns: dict[str, object] = {}
 
     # -- 写入 -------------------------------------------------------------
     def fn(self, name: str, func) -> None:
-        """注册 ``$name``。``name`` 必须形如 ``"$myfn"``。
-"""
+        """Register a callable under a name beginning with ``$``."""
         if not isinstance(name, str) or not name.startswith("$") or len(name) < 2:
             raise ValueError(f'Registry.fn: 名字必须形如 "$myfn"，收到 {name!r}')
         if not builtins.callable(func):
@@ -33,6 +32,7 @@ class Registry:
         self._fns[name] = func
 
     def unregister(self, name: str) -> None:
+        """移除已注册函数；名称不存在时不做处理。"""
         self._fns.pop(name, None)
 
     # -- 读取 -------------------------------------------------------------
@@ -41,8 +41,7 @@ class Registry:
         return self._fns.get(name)
 
     def qualname(self, name: str) -> str:
-        """生成 codegen 用的 ``"pkg.mod.fn"`` / ``"pkg.mod.Class.method"``。
-"""
+        """Return an importable module-qualified name for the registered callable."""
         f = self._fns[name]
         mod = getattr(f, "__module__", None) or "__main__"
         qn = getattr(f, "__qualname__", None) or getattr(f, "__name__", None)
@@ -62,18 +61,23 @@ class Registry:
         return f"{mod}.{qn}"
 
     def names(self):
+        """按注册顺序返回所有函数名。"""
         return tuple(self._fns)
 
     def __contains__(self, name) -> bool:
+        """判断函数名是否已注册。"""
         return name in self._fns
 
     def __getitem__(self, name):
+        """按名称取回已注册的可调用对象。"""
         return self._fns[name]
 
     def __len__(self) -> int:
+        """返回已注册函数的数量。"""
         return len(self._fns)
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
+        """按排序后的名称生成简洁调试表示。"""
         return f"Registry({', '.join(sorted(self._fns))})"
 
 

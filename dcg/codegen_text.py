@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Text-level helpers used by the DCG source generator.
-
-This module deliberately depends only on the jx compiler's lexical markers;
-``dcg.codegen`` re-exports these names for compatibility with existing callers.
-"""
+"""Provide source-generation text helpers that depend only on JX lexical markers and preserve compatibility re-exports."""
 from __future__ import annotations
 
 import re

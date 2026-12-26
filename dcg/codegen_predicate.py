@@ -37,6 +37,7 @@ def pred_rewrite(text):
     info = {}
 
     def sub(match):
+        """Assign a stable variable name to one predicate path match."""
         base, path = match.group(1), match.group(2)
         name = "%s%d" % (base, len(info))
         info[name] = (base, path)
@@ -107,6 +108,7 @@ def hi_of(node, info):
 
 
 def cmp_hi(node, info):
+    """Extract an upper-bound path, including null-guarded predicates."""
     if not (isinstance(node, tuple) and node[0] == _ir.BIN):
         return None
     if node[1] == "or":

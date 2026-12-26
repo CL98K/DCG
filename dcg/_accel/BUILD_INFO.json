@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_fingerprint": "ea0bc874a5da8c0372b17697650e2edcb5c81bb6",
+  "source_fingerprint": "78a0c8261d48ea90eead690261f6381317a0749f",
   "rust_version": null,
   "artifacts": {
     "_accel-macos-arm64.abi3.so": "8872c912307210f3989b11df8d70c53128aa2b88c817a9da962e89198c960096",

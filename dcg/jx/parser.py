@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · JSONata Pratt 解析器。
-"""
+"""Parse JSONata tokens into an internal AST using Pratt precedence parsing."""
 from __future__ import annotations
 
 import ast as pyast
@@ -10,7 +9,7 @@ from .policy import STRUCTURAL, Unsupported
 
 __all__ = ["BP", "Parser", "parse", "parse_expr"]
 
-#: 中缀结合力表。
+#: Binding powers determine infix precedence.
 BP = {
     "or": 10,
     "and": 20,
@@ -24,7 +23,7 @@ POSTFIX_BP = 90          # . [ (
 RANGE_BP = 45            # ..
 UNARY_BP = 70            # 一元 - + not
 COND_BP = 5              # 三元 ? :
-#: `?:`（布尔等价假取右侧）与 `??`（undefined 取右侧）—— 2.1.0 新增，同级右结合。
+#: `?:` and `??` share precedence and associate to the right.
 COALESCE_BP = 4
 COALESCE_OPS = frozenset({"?:", "??"})
 
@@ -33,7 +32,7 @@ WORD_OPS = frozenset({"and", "or", "in"})
 
 _LITERALS = {"true": True, "false": False, "null": None}
 
-#: 契约 要求结构性拒绝的单字符/双字符运算符 -> STRUCTURAL 的键。
+#: Structural operators map to keys in the rejection table.
 _STRUCT_OPS = {
     "#": "bind_pos",
     "@": "bind_join",
@@ -44,29 +43,34 @@ _STRUCT_OPS = {
 
 
 def _structural(key: str, loc) -> Unsupported:
+    """按结构性拒绝键构造带源码位置的错误。"""
     feature, msg = STRUCTURAL[key]
     return Unsupported(feature, loc, msg)
 
 
 class Parser:
-    """JSONata 表达式 -> jx 内部 AST（不含政策判定）。"""
+    """Initialize the token cursor used to build an internal AST."""
 
     def __init__(self, tokens):
+        """复制记号流并将读取位置初始化到开头。"""
         self.t = list(tokens)
         self.i = 0
 
     # -- 记号流 -----------------------------------------------------------
     def peek(self, k: int = 0):
+        """查看当前位置后第 ``k`` 个记号，不推进游标。"""
         j = self.i + k
         return self.t[j] if j < len(self.t) else self.t[-1]
 
     def next(self):
+        """取出当前记号，并在非 EOF 时推进游标。"""
         tok = self.t[self.i]
         if tok.kind != "eof":
             self.i += 1
         return tok
 
     def eat(self, value: str):
+        """确认并消费指定值的记号，否则报告语法错误。"""
         tok = self.peek()
         if tok.value != value:
             raise JxSyntaxError(f"期望 {value!r}，实际 {tok.value!r}", (tok.line, tok.col))
@@ -74,6 +78,7 @@ class Parser:
 
     # -- 入口 -------------------------------------------------------------
     def parse(self):
+        """解析单个表达式并拒绝其后的多余记号。"""
         node = self.expr(0)
         tok = self.peek()
         if tok.kind != "eof":
@@ -82,13 +87,14 @@ class Parser:
 
     # -- Pratt 中缀循环 ---------------------------------------------------
     def expr(self, minbp: int):
+        """按 Pratt 绑定力循环解析后缀、中缀及条件表达式。"""
         left = self.prefix()
         while True:
             tok = self.peek()
             kind, val = tok.kind, tok.value
             loc = (tok.line, tok.col)
 
-            # 后缀：调用 / 下标 / 路径 —— 全部在这里处理（坑 a）
+            # Parse calls, indexes, and paths as postfix operators.
             if kind == "op" and val == "(":
                 if POSTFIX_BP < minbp:
                     break
@@ -110,13 +116,13 @@ class Parser:
                 self.next()
                 nxt = self.peek()
                 if nxt.kind == "op" and nxt.value == "{":
-                    # a.{...} —— Reduce 路径阶段
+                    # Reject reduce-path syntax before parsing its body.
                     raise _structural("reduce", (nxt.line, nxt.col))
-                # `$.a.5.1` 这类**连续整数下标**：lexer 会把 `5.1` 整体吃成一个
+                # Split dotted integer indexes because the lexer reads `5.1` as one number.
                 if nxt.kind == "num" and "." in nxt.value and "e" not in nxt.value.lower():
                     head, tail = nxt.value.split(".", 1)
                     if head.isdigit() and tail.isdigit():
-                        # 消费整个 num 记号，展开成两条 "path"
+                        # Expand the numeric token into two path nodes.
                         self.next()
                         right = ("lit", int(head), (nxt.line, nxt.col))
                         left = ("path", left, right, loc)
@@ -136,7 +142,7 @@ class Parser:
                 continue
 
             if kind == "op" and val in COALESCE_OPS:
-                # `?:` / `??`：同级、右结合（2.2.2 实测 `$x ?? 0 ?: 7` -> 7）。
+                # Parse `?:` and `??` at one right-associative precedence.
                 if COALESCE_BP < minbp:
                     break
                 self.next()
@@ -154,9 +160,9 @@ class Parser:
                 left = ("cond", left, then, orelse, loc)
                 continue
 
-            # 结构性拒绝：出现在中缀位置才是它本来的语义
+            # Reject structural operators when they occur in infix position.
             if kind == "op" and val == "{":
-                # expr{...} —— 分组/聚合
+                # Reject grouping and aggregation syntax.
                 raise _structural("group", loc)
             if kind == "op" and val in _STRUCT_OPS:
                 raise _structural(_STRUCT_OPS[val], loc)
@@ -179,6 +185,7 @@ class Parser:
 
     # -- 前缀 -------------------------------------------------------------
     def prefix(self):
+        """解析字面量、名称、容器、函数及一元前缀。"""
         tok = self.next()
         kind, val, loc = tok.kind, tok.value, (tok.line, tok.col)
 
@@ -187,19 +194,19 @@ class Parser:
         if kind == "str":
             return ("lit", pyast.literal_eval(val), loc)
         if kind == "re":
-            # 正则字面量只在 `$match` 的第二实参位置有意义，归属判定交给
+            # The compiler validates regex ownership in the `$match` argument position.
             return ("re", val, loc)
         if kind == "py":
             return ("py", val, loc)
         if kind == "pyblock":
-            # 多语句代码块：这里只承载原始块体，块内规则由 compiler.compile_py_block 判定
+            # Preserve the raw block body for compiler validation.
             return ("pyblock", val, loc)
 
         if kind == "name":
             if val in _LITERALS:
                 return ("lit", _LITERALS[val], loc)
             if val == "not":
-                # 契约 把 not 列为一元运算符（JSONata 本身只有 $not）
+                # Treat `not` as a unary operator.
                 return ("unary", "not", self.expr(UNARY_BP), loc)
             if val == "function" and self.peek().value == "(":
                 return self._lambda(loc)
@@ -228,7 +235,7 @@ class Parser:
 
     # -- 函数字面量 --------------------------------------------------------
     def _lambda(self, loc):
-        """`function($x, $y){ 表达式 }` -> `("lambda", [参数名...], body, loc)`。"""
+        """Parse a function literal with variable parameters and an expression body."""
         self.eat("(")
         params = []
         if self.peek().value != ")":
@@ -251,6 +258,7 @@ class Parser:
 
     # -- 参数表 / 字面量表 / 对象 ------------------------------------------
     def _arglist(self, closer: str):
+        """读取逗号分隔的表达式，直到指定闭合记号。"""
         items = []
         if self.peek().value == closer:
             self.next()
@@ -263,13 +271,14 @@ class Parser:
         return items
 
     def _pairs(self):
+        """读取对象键值对，并拒绝非字符串字面量键。"""
         pairs = []
         if self.peek().value == "}":
             self.next()
             return pairs
         while True:
             key = self.expr(0)
-            # JSONata 的 `{expr: expr}` 是**分组构造**（整批聚合语义，永久拒绝）。
+            # Reject non-string keys because they represent grouping syntax.
             if key[0] != "lit" or not isinstance(key[1], str):
                 raise _structural("group", key[-1])
             self.eat(":")
@@ -283,16 +292,17 @@ class Parser:
 
 
 def _to_number(text: str):
+    """根据数值文本是否含小数或指数选择浮点或整数转换。"""
     if "." in text or "e" in text or "E" in text:
         return float(text)
     return int(text)
 
 
 def parse(tokens):
-    """记号流 -> jx AST。"""
+    """Parse a token stream into the internal AST."""
     return Parser(tokens).parse()
 
 
 def parse_expr(src: str, *, loc_base=(1, 1)):
-    """``src`` -> jx AST（词法+语法一体，便于单测）。"""
+    """Tokenize and parse source into the internal AST."""
     return parse(lex_tokens(src, loc_base=loc_base))

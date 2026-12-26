@@ -1,23 +1,15 @@
-//! DCG 可选加速后端（`dcg._accel._accel`）。
-//!
-//! 只做「和 `dcg.runtime` helper 逐值等价」的那部分：读不到精确类型、遇到溢出、
-//! 遇到任何不能证明等价的输入，一律返回 Python `None`，由 helper 的门控落回纯
-//! Python。本模块**永不改变语义**，最坏只是没加速。
-//!
-//! 子集边界：入参必须是精确 `list`/`tuple`，元素必须是精确 `int`（`bool` 不算）；
-//! `i64` 装不下的整数落回 Python；`av` 另有全 `float` 数组的窄域。
-//! 本文件导出 `mn` / `mx` / `av` / `ds`；字符串、时间、URL、整数格式化类在 `newfn.rs`。
+//! 可选加速后端只处理可证明等价的输入，其余输入交由调用方回退处理。
 
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
-/// 精确 int 视图；任何元素不是精确 `int` 或超出 `i64` → `None`（落回 Python）。
+/// 仅将非空且元素均为精确 `int` 并可表示为 `i64` 的列表或元组转换为整数向量。
 fn ints(data: &Bound<'_, PyAny>) -> Option<Vec<i64>> {
-    // 直接在迭代器上判类型 + 抽取，不要先 collect 成 Vec：那会多一次 incref/decref，把「不是 int 就拒绝」的快路径拖慢。
+    // 逐项判型后再收集数值以避免复制不支持输入的引用。
     if let Ok(l) = data.cast::<PyList>() {
         let n = l.len();
         if n == 0 {
-            return None;  // 空数组的正确答案是 undefined，交给 Python
+            return None; // 空序列由调用方回退处理。
         }
         let mut out = Vec::with_capacity(n);
         for it in l.iter() {
@@ -45,7 +37,7 @@ fn ints(data: &Bound<'_, PyAny>) -> Option<Vec<i64>> {
     None
 }
 
-/// 精确 float 视图；任何元素不是精确 `float` → `None`。
+/// 仅将非空且元素均为精确 `float` 的列表或元组转换为浮点向量。
 fn floats(data: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
     fn take<'py, I>(items: I, cap: usize) -> Option<Vec<f64>>
     where
@@ -77,9 +69,9 @@ fn floats(data: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
     None
 }
 
-// ---- 门控启用者（`dcg/runtime.py` 只对这四个做门控）
+// 定义由调用方按输入条件启用的基础算子。
 
-/// `$min`：单遍扫描取最小。
+/// 对精确整数序列单遍扫描并返回最小值。
 #[pyfunction]
 fn mn(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let Some(v) = ints(data) else {
@@ -94,7 +86,7 @@ fn mn(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(PyInt::new(py, best).into_any().unbind())
 }
 
-/// `$max`：单遍扫描取最大。
+/// 对精确整数序列单遍扫描并返回最大值。
 #[pyfunction]
 fn mx(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let Some(v) = ints(data) else {
@@ -109,8 +101,7 @@ fn mx(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(PyInt::new(py, best).into_any().unbind())
 }
 
-/// `$average`：和超出 `2^53` 时落回 Python（Python 用大整数累加后做真除法）。
-/// 全 `float` 数组按同样顺序累加，结果逐位相同；混合 int/float 落回 Python。
+/// 按顺序计算浮点序列平均值，并仅在整数和可精确表示时处理整数序列。
 #[pyfunction]
 fn av(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     if let Some(v) = floats(data) {
@@ -139,7 +130,7 @@ fn av(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(PyFloat::new(py, avg).into_any().unbind())
 }
 
-/// `$distinct`（精确 int）：保序去重。
+/// 对精确整数序列按首次出现顺序去重。
 #[pyfunction]
 fn ds(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let Some(v) = ints(data) else {
@@ -155,9 +146,9 @@ fn ds(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     Ok(out.into_any().unbind())
 }
 
-// ---------------- 供 newfn.rs 复用的类型读取（`use super::*` 可见） ----------------
+// 定义新增算子复用的 Python 类型读取工具。
 
-/// `dcg.runtime.UNDEF` 单例（`newfn.rs` 的 `$fromMillis` 负毫秒 / 空数组等形态要用）。
+/// 返回运行时的 `UNDEF` 单例供不支持的输入结果使用。
 static UNDEF: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
 
 fn undef<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
@@ -189,7 +180,7 @@ fn seq_items<'py>(v: &Bound<'py, PyAny>) -> Option<Vec<Bound<'py, PyAny>>> {
     Some(out)
 }
 
-/// 数值：精确 int（非 bool）或精确 float。
+/// 表示可精确读取的整数或浮点数值。
 #[allow(dead_code)]
 enum Num {
     I(i128),

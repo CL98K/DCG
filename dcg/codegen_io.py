@@ -1,9 +1,4 @@
-"""无状态的代码生成产物 I/O 辅助。
-
-该模块刻意不依赖 ``dcg.codegen``，只接收待发布的文本和显式的模块对象。
-显式传入 ``os``/``tempfile``/``shutil`` 是为了保留调用方对 I/O 的测试注入
-能力，同时让发布事务逻辑可以独立于生成器状态复用和回滚。
-"""
+"""独立发布已生成的文本产物，并支持尽力回滚。"""
 from __future__ import annotations
 
 import os
@@ -20,11 +15,7 @@ def publish_artifacts(
     tempfile_module=tempfile,
     shutil_module=shutil,
 ) -> None:
-    """暂存并发布多个文本产物，失败时尽力恢复已发布文件。
-
-    每个 ``replace`` 仍只提供单文件原子切换；多个文件之间没有文件系统级
-    事务。该函数保留原 ``build`` 的清理和 best-effort rollback 语义。
-    """
+    """暂存并发布多个文本产物，并在失败时尽力恢复已发布文件。"""
     staged = []
     backups = {}
     published = []

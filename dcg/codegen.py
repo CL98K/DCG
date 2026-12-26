@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 代码生成。
-"""
+"""Compile validated DCG schemas into deterministic Python source."""
 from __future__ import annotations
 
 import ast
@@ -36,7 +35,7 @@ from . import codegen_predicate as _predicate
 
 __all__ = ["generate", "build", "gen_name", "canonical_json", "schema_sha1"]
 
-#: 产物取 helper 的唯一方式（见模块 docstring 的 helper 出处说明）。
+#: Generated modules import runtime helpers through this statement.
 _RUNTIME_IMPORT = "from dcg.runtime import *"
 
 #: jx 函数 -> runtime helper
@@ -60,81 +59,56 @@ _FN = {
     "$abs": "_ab", "$floor": "_fl", "$ceil": "_ce", "$round": "_ro",
     "$sqrt": "_sq", "$power": "_pw", "$not": "_nt", "$exists": "_ex",
     "$type": "_ty",
-    # A 类补充：字符串
+    # String helpers supplement the primary function table.
     "$pad": "_pd", "$substringBefore": "_sbb", "$substringAfter": "_sba",
     "$replace": "_rp", "$base64encode": "_b64e", "$base64decode": "_b64d",
     "$encodeUrlComponent": "_ue", "$decodeUrlComponent": "_ud",
     "$formatNumber": "_fnm", "$formatBase": "_fb",
-    # JSONata 2.2.2 新增
+    # These operators were added in JSONata 2.2.2.
     "$match": "_mt", "$zip": "_zp", "$clone": "_cl",
     "$encodeUrl": "_eu", "$decodeUrl": "_du",
     "$formatInteger": "_fgi", "$parseInteger": "_pgi",
     "$fromMillis": "_fms", "$toMillis": "_tms",
-    # A 类补充：数值 / 数组与对象
+    # Numeric, array, and object helpers supplement the primary function table.
     "$sum": "_sm", "$min": "_mn", "$max": "_mx", "$average": "_av",
     "$append": "_ap", "$reverse": "_rv", "$sort": "_so", "$distinct": "_ds",
     "$merge": "_mg", "$keys": "_ky", "$values": "_vl",
     "$spread": "_sr", "$single": "_sg", "$indexOf": "_ix",
-    # C 类非确定（结果不可复现；helper 从 dcg.runtime.CLOCK / RANDOM 取值）
+    # Nondeterministic helpers read from the runtime clock and random source.
     "$now": "_nw", "$millis": "_ms", "$random": "_rn", "$shuffle": "_sh",
 }
 
-#: 二元运算符 -> runtime helper
+#: Binary operators mapped to runtime helpers.
 _OPS = {
     "+": "_ad", "-": "_sb", "*": "_ml", "/": "_dv", "%": "_md",
     "&": "_cc", "=": "_eq", "!=": "_ne", "<": "_lt", "<=": "_le",
     ">": "_gt", ">=": "_ge", "and": "_and", "or": "_or", "in": "_in",
 }
 
-#: 高阶函数 -> (runtime helper, 回调参数个数)
+#: Higher-order functions mapped to runtime helpers and callback arities.
 _HIGHER = {
     "$map": ("_mp", 2), "$filter": ("_fi", 2), "$reduce": ("_rd", 2),
     "$each": ("_ea", 2), "$sift": ("_sf", 2), "$sort": ("_so", 2),
     "$groupby": ("_gb", 2),
 }
 
-#: 不走 `_FN` 表、由 `_Gen.call()` 里的专用分支编译的算子（语法与普通函数不同，
-#: 但**确实是已注册算子**：文档样例、保留字与一致性检查都以这份清单为准）。
+#: Operators compiled by dedicated branches instead of the `_FN` table.
 _SPECIAL_FN = frozenset({"$lookup"})
 
-#: 字符串函数在实参类型 build 期可证为 str 时，直接发内建方法调用（裸代码）。
+#: String calls with statically proven string arguments lower to native methods.
 _STR_METHODS = {"$uppercase": "upper", "$lowercase": "lower"}
 
-#: 产物的模块级/局部名（schema 字段名撞上即拒绝，绝不生成静默遮蔽）。
-#:
-#: **这份清单只管「字段名」**（`_check_reserved`）。字段名不允许以 `_` 开头，
-#: 所以这里列出的 `_xx` 名字实际上是被前缀规则挡掉的；真正需要它的是
-#: `R`/`run`/`is_u` 这类不带下划线的名字。
-#:
-#: 与下面 `_BIND_*` 的分工：`_RESERVED` 判**输入**（字段名），`_BIND_*` 判
-#: **输出**（`plan()` 把字段名变成局部名后的结果）。两者不能互相替代 ——
-#: 字段 `c` 合法，但它提升出的局部名 `_c` 会撞掉 `_c=_o.append`。
+#: Names forbidden as schema fields, distinct from generated local-name restrictions.
 _RESERVED = frozenset(
     {"R", "_d", "_o", "_U", "_x", "_xr", "run", "is_u", "<N>"}
     | set(_FN.values()) | set(_OPS.values()) | set(SOURCE)
 )
 
-#: `plan()` 提升出的局部名**无条件**不能用的名字（产物里一定有这些名字）。
-#:
-#: 撞上之后的后果分三档，其中两档是**静默错值**，比崩溃更难发现：
-#:
-#: | 撞到的名 | 后果 |
-#: | --- | --- |
-#: | `_c`（`_o.append`） | `TypeError: 'int' object is not callable` |
-#: | `_o`（输出列表） | 静默返回标量 / `index` 下 `not iterable` |
-#: | `_U`（undefined 哨兵） | optional 本该是 `5` 却变成 `None` |
-#: | `_g`（`globals()`） | `UnboundLocalError` |
-#: | `_T`/`_SP`（`$lookup` 管线） | `UnboundLocalError` |
-#:
-#: **`_a`/`_a1` 不在这里**：它们既是 dict 聚合列的短名，也是路径 `$.a` 的合法
-#: 绑定名（`R[5]['a']` -> `_a`），两者不在同一作用域（聚合列只在 `dict` 的
-#: `return` 前、没有行循环），所以不能按前缀挡 —— 挡了会把正常产物改名。
+#: `_BIND_FIXED` lists generated locals that path bindings must avoid; `_a` and `_a1` remain valid because aggregate and path bindings occupy separate scopes.
 _BIND_FIXED = frozenset({"R", "_d", "_o", "_c", "_U", "_g", "_T", "_SP",
                          "run", "is_u", "TRACE"})
 
-#: 按**编号成族**的内部名：`_t1`（CSE/optional 临时量）、`_i0`（`$lookup` 槽位）、
-#: `_h0`/`_hq0`（钩子函数）、`_py0`（`py{}` 块）、`_RX0`（模块级正则）。
-#: 族成员是动态生成的，只能按前缀挡。同样**不含** `_a\d*`（见上）。
+#: Numbered generated-name families are blocked by prefix, while `_a\d*` remains available for aggregate and path bindings.
 _BIND_FAMILY = re.compile(r"_(?:t\d+|i\d+|hq?\d+|py\d+|RX\d+|f\d+)\Z")
 
 _TOKEN = "\x01{}\x02"
@@ -143,12 +117,10 @@ _TOKEN_RE = re.compile("\x01(\\d+)\x02")
 #: 声明为数值类型的字段才允许裸算术。
 _NUM_TYPES = frozenset({"int64", "int32", "float64"})
 
-#: 声明为**整数**类型的字段：`$string(整数)` 才与内建 `str(x)` 逐值等价
-#: （float 的 JSONata 文本形走 `_S` 的定点/指数规则，见 :meth:`_Gen._ok_int`）。
+#: Schema integer types whose `$string` result matches Python `str` exactly.
 _INT_TYPES = frozenset({"int64", "int32"})
 
-#: 整数输入上**输出仍是整数**的内联算子（`$string` 内联的传递前提）。
-#: `$average`/`$sqrt`/`$power`/`$round` 都可能出 float，故意不列。
+#: These inline operators preserve integer inputs; `$average`, `$sqrt`, `$power`, and `$round` are excluded because they may return floats.
 _INT_KEEP_FNS = frozenset({"$abs", "$length", "$count", "$sum", "$max",
                            "$min", "$floor", "$ceil"})
 
@@ -206,38 +178,20 @@ _TRIVIAL = re.compile(r"^[A-Za-z_]\w*$")
 _STREAM_FOLDS = {"$sum": "_sm", "$average": "_av",
                  "$max": "_mx", "$min": "_mn"}
 
-#: `dict` 形状走第三条「列直写」发射路径的最少列数（见
-#: :meth:`_Gen._column_append_plan`）。**实测定的阈值，不是拍的**：
-#:
-#: 交叉点在「独立列表表达式数量」≈ 4 -> 5 之间，与「字段数 / 容器数」的比值无关。
-#: ORDER_PIPELINE 同构负载（15 列、5 条裸名互引），`load_product` 全链路 `run(d)`、
-#: `gc.collect()`、5 次取中位，n = 30 -> 200000：
-#:
-#: | 收尾策略 | n=30 | n=200000 |
-#: | 行容器 + 逐列转置（旧） | 681.6 | 1732.7 |  ns/行
-#: | 单趟 append（新） | 588.3 | 1006.0 |  ns/行
-#:
-#: n 越大差距越明显：转置是**第二趟**全量扫，append 只有一趟。
-#:
-#: **如实注明**：实测 append 在 k >= 2 时也都更快，取 5 是为了把改动面压到高列数
-#: 场景、阈值可调的保守选择（低列数时省下的绝对时间不值得多一条发射分支的维护面）。
-#: 不要为了让测试变绿而改这个数字。
+#: `_COLUMN_APPEND_MIN` is a conservative benchmark-based threshold: at five columns, single-pass append avoids a second full scan while limiting the additional emission path to wide outputs.
 _COLUMN_APPEND_MIN = 5
 
 
-# ---------------------------------------------------------------- 生成器
 class _Gen:
     """一次生成的编译状态（每次 :func:`generate` 新建，绝不跨调用复用）。"""
 
     def __init__(self, schema: dict, cython: bool, inline_optional: bool,
                  trace: bool | None = None, registry=None,
                  mode: str = "debug"):
+        """Initialize per-generation analysis and emission state."""
         self.cython = bool(cython)
         self.inline_optional = bool(inline_optional)
-        # release 态信任 schema 声明类型；raw/debug 态保留 helper 保护。
-        # release 模式信任 schema 声明类型（optional 不再降级）且去掉 `_g` 调试绑定。
-        # 高阶批量算子（`$map`/`$filter`/`$reduce`/`$sort` 两参形态）与 `$trim`
-        # 不参与内联：前者是整段子图重写，后者在产物里拿不到 `_WS_RE`。
+        # Release trusts schema types and omits debug bindings; raw/debug retain helpers, while higher-order forms and `$trim` are not inlined.
         self.release_mode = mode == "release"
         self.mode = mode
         # `$name` 用户函数：只有显式传入时才把未在白名单里的
@@ -275,8 +229,7 @@ class _Gen:
         # 跨字段共享值的 walrus 计数器（见 `frow`）：`_f0`/`_f1`…
         self._nf = 0
         self._idx: dict = {}
-        # 正则字面量 -> 模块级常量名（见 `rx_const`）：`(pattern,flags)` -> `_RX0`。
-        # 按**出现顺序**登记，保证产物确定性（同一 schema 每次生成同一份源码）。
+        # Regex constants are registered in occurrence order so identical schemas generate identical source.
         self._rx_consts: dict = {}
         self._binds: dict = {}
         self._pre: list = []
@@ -289,7 +242,7 @@ class _Gen:
         # 列级求值（`_col_value`/`_row_value`）里正在展开**嵌套具名对象/位置行**。
         self._nested_col_mode: bool = False
         self._mixed_uses: set = set()  # 带位置下标的常量链（`$.m[0]`）：基座裸读 + 下标 _ix_get
-        # **每次引用各自的读法口径**（DEFECT-020）：`path -> {True, False}`。
+        # 每条路径分别记录安全读取与直接读取的引用。
         self._ref_safe: dict = {}
         self._tok_safe: list = []
         self._exprs: dict = {}       # expr 源码文本 -> IR（记忆化：见 _expr_node）
@@ -301,25 +254,17 @@ class _Gen:
         self._nested_scopes: list = []  # 嵌套 fields 的作用域栈（由内到外查找，内层遮蔽外层）
         self._nested_specs: list = []   # 与 _nested_scopes 平行的 spec 栈（判裸名绑定的可证性用）
         self._defs: list = []           # 当前 row-loop 的语句行（嵌套字段绑定也追加到这里）
-        # `_defs` 是否**已接上产物**（`body` 里 `self._defs = defs` 之后为真）。
-        # `body` 走无行容器快路径时会把整张语句表丢掉（`return [], None`），此后再往
-        # `self._defs` 追加语句只会得到一个**没人发射**的累加器名 —— 产物里就是
-        # `[_t1 for r in _d]` 配一个不存在的 `_t1`。见 `_reduce_inline`。
+        # `_defs_live` records whether `body` will emit the statement list, preventing inline temporaries from being added after the no-row fast path discards it.
         self._defs_live: bool = False
-        # 是否正处在 lambda / 推导式体内（**表达式位置**）：那里不能做语句级内联
-        # （`_ho_stmt_inline`），因为追加的语句块会落到所在行语句之前，引用尚
-        # 未赋值的循环变量（前向引用）。见 `emit_lambda` / `_ho_stmt_inline`。
+        # `_in_ho_stmt` prevents statement-level inlining in lambda/comprehension expressions where loop variables are not yet assigned.
         self._in_ho_stmt: bool = False
-        # 第三条发射路径（`dict` + 列数 >= `_COLUMN_APPEND_MIN`，**与裸名互引无关**）：
-        # `[(列变量, 逐行值表达式)]`，`None` = 不走该路径。见 `_column_append_plan`。
+        # `_col_plan` stores the direct append plan for eligible dict outputs, or `None` when that path is unavailable.
         self._col_plan: list | None = None
-        # `_finish_expr` 走「无行容器快路径」时，把 optional 多段读取的列改成语句级
-        # try/except 循环后，这里收集那些语句行（`module()` 的 `no_row` 分支发射）。
+        # `_col_stmts` collects statement-level optional-path reads emitted by `module()` on the no-row fast path.
         self._col_stmts: list = []
-        # **声明口径**（DEFECT-021）：路径 -> 它被字段声明成的读法集合（True = 安全读）。
+        # 记录每条路径在字段声明中采用的读取方式。
         self._decl: dict = self._collect_decl_styles(self.fields)
 
-    # ---------------------------------------------------- 声明口径 / 名字
     def _collect_decl_styles(self, fields: dict, prefix: tuple = (),
                              stack: list | None = None) -> dict:
         """收集 `fields` 里**恰好等于一条路径**的取值所声明的读法（递归嵌套 fields）。
@@ -331,6 +276,7 @@ class _Gen:
         loose: list = []          # (path, style)：复合 expr 里的引用，第二遍才落地
 
         def scan(sub_fields, pre, stk):
+            """Walk nested specifications and collect declared path styles."""
             for spec in sub_fields.values():
                 if "fields" in spec:
                     sty = self._decl_style(spec)
@@ -407,49 +353,18 @@ class _Gen:
         return False
 
     def tmp(self) -> str:
+        """Allocate the next temporary name in this generated function."""
         self._n += 1
         return f"_t{self._n}"
 
     def frow(self) -> str:
-        """跨字段共享值的 walrus 名：`_f0`/`_f1`…
-
-        **只在同一行（同一个推导式）内使用**，所以单调计数器就够 —— 不同 dedup
-        组各拿一个不同名字，同一行里不会撞。名字族 `_f\\d+` 已被 `_BIND_FAMILY`
-        挡掉，`plan()` 不会把字段绑定成同名。
-        """
+        """Allocate a per-row walrus name from the reserved `_fN` family."""
         nam = f"_f{self._nf}"
         self._nf += 1
         return nam
 
     def rx_const(self, pattern: str, flags: str) -> str:
-        """正则字面量 -> **模块级**常量名，返回该常量名。
-
-        ## 为什么不是每行 `_rx(pattern,flags)`
-
-        `$match($.s,/ab+c/)` 以前发射成 `_mt(R['s'],_rx('ab+c',''))`，即**每行
-        一次** `_rx()` 调用。`_rx` 自己已经有 `_RX_CACHE`（`dcg/runtime.py:2088-2124`），
-        所以 `re.compile` 不会重复 —— 但**函数调用本身**仍然每行付一次代价：
-        一次 Python 调用 + `(pattern,flags)` 元组构造 + `dict.get` + 命中判断。
-        实测约 145 ns/次；N=100k 单行 `$match` 里这部分占 `$match` 总成本的 20.2%
-        （`_mt(RX)` 130.86ms vs `_mt(_rx(...))` 163.92ms）。
-
-        ## 与 `_RX_CACHE` 的关系：**两层，叠加，不是重复**
-
-        * `_RX_CACHE`（T2 加的，runtime 侧）解决的是 **`re.compile` 重复**：
-          同一个 pattern 第二次出现时直接拿已编译的 `re.Pattern`。
-        * 这里（codegen 侧）解决的是 **每次调用 `_rx` 的开销**：产物里直接写
-          `_RX0`，连 `_rx` 都不用调，那一层 dict 查找整个消失。
-
-        两者互不替代：删掉 `_RX_CACHE` 会让**运行时动态**构造的 pattern（`$match`
-        的 pattern 来自字面量，但 `_rx` 是公共入口）每次重新编译；删掉模块级常量
-        会让产物每行多花 145ns。**都不要删。**
-
-        ## 名字与作用域
-
-        `_RX0`/`_RX1`… 是**本产物模块**的模块级名，不同产物是不同模块对象，
-        不会互相覆盖。名字同时被 `_BIND_FAMILY`（`_(?:...|RX\\d+)`）挡掉，
-        `plan()` 不会把字段绑定成同名。
-        """
+        """Return a per-module `_RXN` constant name, avoiding per-row `_rx` calls while retaining runtime caching for dynamic patterns."""
         key = (pattern, flags)
         nam = self._rx_consts.get(key)
         if nam is None:
@@ -514,6 +429,7 @@ class _Gen:
         return True
 
     def _rows_mapping_spec(self, fields) -> bool:
+        """Check recursively whether source paths use string keys."""
         for spec in fields.values():
             if "fields" in spec and not self._rows_mapping_spec(spec["fields"]):
                 return False
@@ -535,10 +451,11 @@ class _Gen:
         return self.token(path, True)
 
     def emit_path(self, path) -> str:
+        """Register a path and return its direct or deferred access text."""
         path = tuple(path)
         if not path:
             return self._data_var
-        # 口径按**这次引用**判定（DEFECT-020）：`token` 把 `bool(self.safe)`
+        # 每次引用都按当前安全读取状态分别登记。
         if self._eff_safe(path):
             # 安全模式同样要**登记**这次引用：否则 `$.buyer.level`/`$.buyer.note`
             self._safe_uses.add(path)
@@ -549,7 +466,6 @@ class _Gen:
             return self._data_var + self.suffix(path)
         return self.token(path, False)
 
-    # ---------------------------------------------------- 前缀 trie / 绑定计划
     def plan(self) -> None:
         """决定哪些链前缀提升成局部名，并生成提升语句。
 """
@@ -570,12 +486,11 @@ class _Gen:
             used = self.uses.get(p, 0)
             if nch >= 2 or (used and (used >= 2 or nch >= 1)):
                 chosen.append(p)
-        # DEFECT-018 的冲突判定在下方 `safe_prefix` 建好之后（需要它的前缀集）。
+        # 安全前缀集合确定后再处理绑定冲突。
         taken: set = set()
         for p in chosen:
             nam = self.bind_name(p)
-            # `taken`/`self.fields` 只防**用户自己**撞自己；产物内部名（`_c`/`_o`/
-            # `_U`/`_g`/`_t1`/runtime helper）必须另外挡（见 `_bind_forbidden`）。
+            # `taken` and `self.fields` prevent user-name collisions, while generated locals and runtime helpers are checked separately.
             while (nam in taken or nam in self.fields
                    or self._bind_forbidden(nam)):
                 nam += "_"
@@ -590,7 +505,7 @@ class _Gen:
         for p in self._get_uses:
             for L in range(1, len(p) + 1):
                 get_prefix.add(p[:L])
-        # DEFECT-020/021：提升出来的局部名只能服务**一种**缺键语义。
+        # 每个提升的局部名只服务一种缺键语义。
         bare_hoist: set = set()
         mixed: set = set()
         for p in chosen:
@@ -610,7 +525,7 @@ class _Gen:
                 self._binds.pop(p, None)
         rhs = []
         for p in chosen:
-            # 绑定口径必须与 `token`/`text_of` 的「声明优先」一致（DEFECT-021）。
+            # 绑定读取方式遵循字段声明的优先级。
             if p in bare_hoist:
                 rhs.append(f"{self._binds[p]}={self.bind_rhs(p)}")
             elif p in get_prefix and self._eff_safe(p):
@@ -639,6 +554,7 @@ class _Gen:
 
     @staticmethod
     def bind_name(p: tuple) -> str:
+        """Derive a readable local name from a path's final segment."""
         last = p[-1]
         if isinstance(last, str):
             return "_" + last
@@ -651,31 +567,19 @@ class _Gen:
 
     @staticmethod
     def _bind_forbidden(nam: str) -> bool:
-        """`plan()` 提升出的局部名 `nam` 是否会遮蔽产物自己的内部名。
-
-        两层来源，缺一不可：
-
-        * `_BIND_FIXED` —— 产物里**一定存在**的固定名（`_o`/`_c`/`_U`/`_g`/`_d`）。
-        * `SOURCE` —— `dcg.runtime` 的全部 helper（`_sm`/`_mt`/`_fnm`…）。产物开头
-          的 `_local_binds` 会把实际用到的 helper 绑成局部名（`_sm=_g['_sm']`），
-          字段遮蔽后 helper 调用会打到字段值上（`TypeError: 'list' object is
-          not callable`）。
-        * `_BIND_FAMILY` —— 按编号动态生成的族（`_t1`/`_a1`/`_i0`/`_h0`/`_py0`/
-          `_RX0`），只能按前缀挡。
-
-        挡掉之后 `while` 会继续加下划线（`_c` → `_c_`），产物字节只在**真的撞名**
-        时才变，正常 schema 一个字节都不动。
-        """
+        """Return whether a planned local shadows a fixed name, runtime helper, or generated-name family."""
         return (nam in _BIND_FIXED
                 or nam in SOURCE
                 or bool(_BIND_FAMILY.match(nam)))
 
     @staticmethod
     def suffix(steps) -> str:
+        """Render path segments as Python subscripts."""
         return "".join(f"[{k!r}]" if isinstance(k, str) else f"[{k}]"
                        for k in steps)
 
     def bind_rhs(self, p: tuple) -> str:
+        """Build the right-hand side for a promoted path binding."""
         par = None
         for L in range(len(p) - 1, 0, -1):
             if p[:L] in self._binds:
@@ -692,6 +596,7 @@ class _Gen:
         return base + self.suffix(steps)
 
     def text_of(self, p: tuple, safe: bool = False) -> str:
+        """Resolve a path with its requested missing-value semantics."""
         # 本函数的唯一口径来源是调用方传进来的 `safe`。
         if p in self._binds:
             return self._binds[p]
@@ -735,6 +640,7 @@ class _Gen:
         return self.emit(node)
 
     def subst(self, text: str) -> str:
+        """Replace deferred path tokens with finalized access expressions."""
         if "\x01" not in text:
             return text
         order = self.order
@@ -743,8 +649,8 @@ class _Gen:
             lambda m: self.text_of(order[int(m.group(1))],
                                    tok_safe[int(m.group(1))]), text)
 
-    # ---------------------------------------------------- IR 发射
     def emit(self, node) -> str:
+        """Lower one IR node to Python expression text."""
         k = node[0]
         if self._cse:
             # 本字段的 CSE 表命中：该子树已经在行级 defs 里算过（P1：CSE）。
@@ -767,7 +673,7 @@ class _Gen:
             if path is not None:
                 if not path:
                     return self._data_var
-                # 契约 附加条目 3 + 架构文档 「读值形态」。
+                # 安全读取保护整条路径，数据钩子也沿用此规则。
                 if self._eff_safe(path) or self._data_var == "D":
                     # optional / default：整条链都要 undefined 安全 —— 缺键得
                     return self.safe_ref(path)
@@ -972,8 +878,7 @@ class _Gen:
             return f"(_e if (_e:={self.emit(a)}) is not _U else {self.emit(b)})"
         if op in ("+", "-", "*") and self._ok_num(a) \
                 and self._ok_num(b):
-            # 操作数类型可证 -> 裸运算，与目标字段类型无关。
-            # `/`/`%` 不裸发：除零必须落 undefined（`_dv`/`_md`），裸运算会抛 ZeroDivisionError。
+            # Proven operand types permit native arithmetic, but division and modulo use helpers to return undefined on zero divisors.
             return f"({self.emit(a)}{op}{self.emit(b)})"
         if op == "&" and self._ok_str(a) and self._ok_str(b):
             return f"({self.emit(a)}+{self.emit(b)})"
@@ -985,9 +890,7 @@ class _Gen:
                 # 同类可证才裸比较：JSONata 的 `true`/`1`、undefined 参与比较有特例
                 return f"({self.emit(a)}{_CMP_OP[op]}{self.emit(b)})"
         if op in ("and", "or"):
-            # 两侧恒为布尔 → 裸 `(a and b)`（返回的仍是布尔，短路天然成立）；
-            # 否则用 `_tru` 包一层：恒返回布尔、undefined 当假，且照样短路
-            # （`false and (1/0)` 不求值右侧）。
+            # Use native short-circuiting for proven booleans and `_tru` otherwise to map undefined to false without evaluating skipped operands.
             if self._bool_never_undef(a) and self._bool_never_undef(b):
                 return f"({self.emit(a)} {op} {self.emit(b)})"
             return f"(_tru({self.emit(a)}) {op} _tru({self.emit(b)}))"
@@ -1013,8 +916,7 @@ class _Gen:
             return None
         if spec.get("optional") and not self.release_mode \
                 and "default" not in spec:
-            # release 信任声明类型：不带 default 的 optional 字段也允许
-            # 裸运算（`+`/`&`），不合规输入会抛原生异常，这是使用前提。
+            # Release trusts declared types and allows raw operations on optional fields without defaults, so invalid inputs may raise native exceptions.
             return None
         node = self._expr_node(spec)
         if node is None:
@@ -1052,11 +954,7 @@ class _Gen:
         return True if want is None else t in want
 
     def _decl_type(self, name: str):
-        """已声明字段的**静态类型**；optional / 未声明 → None（不可证安全）。
-
-        release 模式下 optional 字段也按声明类型算：release 把 schema 的声明
-        当作唯一口径，输入不合规由 Python 原生异常暴露，而不是每条路径都留降级。
-        """
+        """Return a declared field's static type, treating optional fields as unknown outside release mode."""
         spec = self.fields.get(name)
         if not spec:
             return None
@@ -1157,6 +1055,7 @@ class _Gen:
 
     @staticmethod
     def _is_param(node, var) -> bool:
+        """Check whether an IR node references the named callback parameter."""
         return (isinstance(node, tuple) and node and node[0] == _ir.VAR
                 and node[1] == var)
 
@@ -1222,6 +1121,7 @@ class _Gen:
         return self._decl_type(holder[1]) in self._BARE_HOLDER_TYPES
 
     def _ok_num(self, node) -> bool:
+        """Prove that an expression is numeric under declared schema types."""
         k = node[0]
         if k == _ir.LIT:
             v = node[1]
@@ -1250,13 +1150,7 @@ class _Gen:
         return False
 
     def _ok_int(self, node) -> bool:
-        """可证明是**整数**：`$string(x)` 只有对整数才等于内建 `str(x)`。
-
-        float 的 JSONata 文本形有定点/指数两套规则（见 runtime `_S`），
-        `str(2.0)` 给 `"2.0"` 而 `_S(2.0)` 给 `"2"`，`str(1e22)` 给
-        `"1e+22"` 而 `_S` 给 `"1e+22"` 之外的定点写法，故 float 一律回落
-        `_S(...)`。这里保守：证不出来就返回 False（回落总是安全的）。
-        """
+        """Return whether a node is provably integer-valued, which permits `$string` to use Python `str`."""
         k = node[0]
         if k == _ir.LIT:
             v = node[1]
@@ -1265,10 +1159,7 @@ class _Gen:
             name = self._const_field_name(node)
             if name is not None:
                 return self._decl_type(name) in _INT_TYPES
-            # 位置式路径（`$.5.a.1`）逐段没有声明，整数/浮点**证不出来**。
-            # 这里沿用 `_ok_num` 的「位置式即可信数值」口径返回 True：默认态
-            # 产物因此逐字节不变（`$string($.5.a.1)` 仍发 `str(...)`），而
-            # 浮点风险仅在这一类无声明路径上残留（见报告「未验证项」）。
+            # Positional paths retain `_ok_num`'s trusted-numeric behavior for byte-stable default output, though their undeclared values may be floats.
             return self._positional(node)
         if k == _ir.FIELD:
             return self._decl_type(node[1]) in _INT_TYPES
@@ -1281,8 +1172,7 @@ class _Gen:
             return (node[1] in ("+", "-", "*", "%")
                     and self._ok_int(node[2]) and self._ok_int(node[3]))
         if k == _ir.CALL:
-            # 只有这些内联算子在整数输入上仍然出整数（`$average`/`$sqrt`/
-            # `$power`/`$round` 都可能出 float，不在此列）。
+            # Only operators in `_INT_KEEP_FNS` preserve integer inputs; average, sqrt, power, and round may return floats.
             return (node[1] in _INT_KEEP_FNS
                     and self._inline_ok(node[1], node[2])
                     and all(self._ok_int(a) for a in node[2]))
@@ -1292,6 +1182,7 @@ class _Gen:
         return False
 
     def _ok_str(self, node) -> bool:
+        """Prove that an expression is string-valued under schema types."""
         k = node[0]
         if k == _ir.LIT:
             return isinstance(node[1], str)
@@ -1340,9 +1231,7 @@ class _Gen:
         return False
 
     def _decl_positional(self, name: str) -> bool:
-        """已声明字段能否证明「一定不是 undefined」：非 optional、`value` 是位置式
-        路径，或 `expr` 本身落在裸运算模式里（裸运算模式的前提就是可证安全）。
-"""
+        """Return whether a required field has a positional value path or a provably safe raw expression."""
         spec = self.fields.get(name)
         if not spec or spec.get("optional"):
             return False
@@ -1515,13 +1404,16 @@ class _Gen:
         return True
 
     def _lit_str(self, node) -> bool:
+        """Recognize a string literal node."""
         return node[0] == _ir.LIT and isinstance(node[1], str)
 
     def _lit_num(self, node) -> bool:
+        """Recognize a numeric literal while excluding booleans."""
         return (node[0] == _ir.LIT and isinstance(node[1], (int, float))
                 and not isinstance(node[1], bool))
 
     def _lit_int(self, node, ge=None) -> bool:
+        """Check an integer literal and an optional lower bound."""
         if node[0] != _ir.LIT or not isinstance(node[1], int) \
                 or isinstance(node[1], bool):
             return False
@@ -1545,13 +1437,7 @@ class _Gen:
         return False
 
     def _bool_never_undef(self, node) -> bool:
-        """节点是否**恒为布尔值**（`True`/`False`，不会漏 undefined）。
-
-        裸 `and`/`or`（`(a and b)`）的前提：Python 的 `and`/`or` 返回的是操作数本身，
-        只有两侧都不可能为 undefined 时才等价于 JSONata 的「恒返回布尔」。一旦某侧
-        可能 undefined，`(x and y)` 会把 undefined 原样漏出去（应得 `False`）。
-        证明只认静态类型（optional 字段 `_decl_type` 返回 None，不计入）。
-        """
+        """Return whether a node always yields a boolean without leaking undefined through Python `and` or `or`."""
         if not isinstance(node, tuple) or not node:
             return False
         k = node[0]
@@ -1617,12 +1503,7 @@ class _Gen:
         return False
 
     def _int_provable(self, node) -> bool:
-        """能否证明数值节点求出**整数**（`$power` 内联的前提之一）。
-
-        Python 的 `int ** int` 恒精确、不会溢出成 inf，也不会得复数；
-        而 `float ** x` 可能溢出（`1e200**2`）或得复数（`(-4)**0.5`）。
-        所以内联 `**` 只认可证整数的基座，其余退回 `_pw`。
-        """
+        """Return whether a node is provably integer-valued so inline exponentiation cannot overflow or become complex."""
         k = node[0]
         if k == _ir.LIT:
             return self._lit_int(node)
@@ -1642,13 +1523,7 @@ class _Gen:
         return False
 
     def _finite_provable(self, node) -> bool:
-        """能否证明数值节点是**有限**值（`$floor`/`$ceil` 内联的前提）。
-
-        `math.floor`/`math.ceil` 遇 ±inf / NaN 抛原生 `OverflowError` /
-        `ValueError`，而 helper `_fl`/`_ce` 把它们落成 undefined；所以只有
-        「不会是非有限值」的实参才能走内建。整型字段/字面量恒有限；
-        `float64` 声明字段可能是 inf，必须退回 helper。
-        """
+        """Return whether a node is provably finite, as required for native `$floor` and `$ceil` calls."""
         if node[0] == _ir.LIT:
             return self._lit_num(node) and _math.isfinite(node[1])
         if node[0] == _ir.INDEX:
@@ -1665,13 +1540,11 @@ class _Gen:
         if node[0] == _ir.BIN:
             if node[1] not in ("+", "-", "*"):
                 return False
-            # 字面量算术能折叠就直接看结果：`1e308*10` 两个操作数都有限、
-            # 乘积却是 inf —— 只查操作数不够。
+            # Fold literal arithmetic because finite operands can still overflow, as with `1e308*10`.
             v = self._folded(node)
             if v is not _NOFOLD:
                 return _finite_number(v)
-            # 不可折叠 ⇒ 至少一侧不是字面量，此时能认作有限的只剩整型
-            # （Python `int` 无界，`+`/`-`/`*` 不会溢出成 inf）。
+            # When arithmetic cannot be folded, only proven integers are guaranteed finite because Python integer arithmetic is unbounded.
             return (self._int_provable(node[2])
                     and self._int_provable(node[3]))
         return False
@@ -1758,14 +1631,13 @@ class _Gen:
             # helper 把负数映射成 undefined，而 math.sqrt 会抛 ValueError；
             return n == 1 and self._nonneg_provable(args[0])
         if fname == "$power":
-            # 只看「可证整数」：`int ** int` 恒精确，不会溢出成 inf、也不会得复数；
-            # 浮点基座（`1e200**2`）会抛 OverflowError、负底数配非整数次幂
-            # （`(-4)**0.5`）会得复数——两者都得退回 helper `_pw`（math.pow + 捕获）。
+            # Inline only proven integer powers; float overflow and complex results from negative fractional powers must fall back to `_pw`.
             return (n == 2 and self._int_provable(args[0])
                     and self._int_provable(args[1]))
         return False
 
     def _inline_text(self, fname: str, args):
+        """Render an eligible builtin call directly as Python syntax."""
         if not self._inline_ok(fname, args):
             return None
         n = len(args)
@@ -1814,19 +1686,19 @@ class _Gen:
         if fname == "$sqrt":
             return f"math.sqrt({a0})"
         if fname == "$power":
-            # Python 把 `-2**2` 解析成 `-(2**2)`：基座若是**裸负字面量**必须加括号，
-            # 否则 `$power(-2,2)` 发出 `(-2**2)` 得 -4（官方 4，静默错值）。
-            # 其余可证整数的基座（名字、`x["k"]`、已带括号的二元/一元式）无需再包。
+            # Parenthesize bare negative literal bases because Python parses `-2**2` as `-(2**2)`, unlike the intended power semantics.
             base = f"({a0})" if a0.startswith("-") else a0
             return f"({base}**{self.emit(args[1])})"
         return None
 
     def _ok_str_or_string_call(self, node) -> bool:
+        """Check string compatibility, including numeric `$string` calls."""
         return self._ok_str(node) or (self.is_string_call(node)
                                       and self._ok_num(node[2][0]))
 
     @staticmethod
     def _uses_helpers(text: str) -> bool:
+        """Detect references to names supplied by the runtime import."""
         return _uses_runtime_helpers(text, _IMPORT_NAMES)
 
     @staticmethod
@@ -1837,6 +1709,7 @@ class _Gen:
 
     @staticmethod
     def is_string_call(node) -> bool:
+        """Recognize a unary `$string` call node."""
         return (isinstance(node, tuple) and node and node[0] == _ir.CALL
                 and node[1] == "$string" and len(node[2]) == 1)
 
@@ -1868,7 +1741,6 @@ class _Gen:
             f"裸名 {name!r} 不是本次 schema 声明的字段；已声明: "
             f"{sorted(visible)}（行内取值请写 $.{name} 或 $.路径）")
 
-    # ---------------------------------------------------- 错误定位
     _KEYS = ("const", "value", "expr", "fields")
 
     def _enter(self, name: str, spec: dict):
@@ -1887,11 +1759,11 @@ class _Gen:
         return f"out.fields.{self.cur_field}.{self.cur_key}"
 
     def call(self, fname: str, args, loc="") -> str:
+        """Dispatch a function call to its specialized or runtime lowering."""
         if fname == "$lookup":
             return self.lookup(args, loc)
         if fname in ("$sum", "$max", "$min", "$average", "$count"):
-            # `$sum($lookup(...,'all'))` 这类形态改发索引的按列聚合，省掉整轮扫描。
-            # 不可证等价时 `aggregate()` 返回 None，回落到下面的扫描形态。
+            # All-strategy lookup aggregates use indexed column aggregation only when equivalence is proven; otherwise they fall back to scanning.
             agg = self.aggregate(fname, args)
             if agg is not None:
                 return agg
@@ -1903,9 +1775,7 @@ class _Gen:
             return inl
         if self.raw and fname == "$string" and len(args) == 1 \
                 and self._ok_int(args[0]):
-            # `type: str` 的字段里 `$string(整数)` 才是内建 `str(x)`。float 必须
-            # 回落 `_S`：`str(2.0)`="2.0" 而 JSONata 文本形是 "2"，
-            # `str(1e22)`="1e+22" 而 `_S` 走定点；bool 同理（"true"/"false"）。
+            # Only integer `$string` calls match Python `str`; floats and booleans must use `_S` to preserve JSONata formatting.
             return f"str({self.emit(args[0])})"
         if (fname in _STR_METHODS and len(args) == 1
                 and self._ok_str(args[0])):
@@ -1921,43 +1791,52 @@ class _Gen:
             return "_N()"
         return fn + "(" + ",".join(self.emit(a) for a in args) + ")"
 
-    # ---------------------------------------------------- 表连接 `$lookup`
     #: 保留历史私有属性名，实际实现位于无状态 predicate 模块。
     _PRED_VAR = _predicate.PRED_VAR
 
     @staticmethod
     def _pred_flatten(text, side):
+        """Preserve the compatibility entry point for predicate flattening."""
         return _predicate.pred_flatten(text, side)
 
     def _pred_rewrite(self, text):
+        """Preserve the compatibility entry point for predicate rewriting."""
         return _predicate.pred_rewrite(text)
 
     @staticmethod
     def _pred_map(info, data_var):
+        """Preserve the compatibility entry point for predicate mapping."""
         return _predicate.pred_map(info, data_var)
 
     def _need_lit_str(self, node, what: str) -> str:
+        """Return a required string literal or raise a schema error."""
         if not self._lit_str(node):
             raise SchemaError(self._fpath(), f"{what} 必须是字符串字面量")
         return node[1]
 
     @staticmethod
     def _ppath(node, info):
+        """Preserve the compatibility entry point for predicate path checks."""
         return _predicate.ppath(node, info)
 
     def _null_eq_path(self, node, info):
+        """Preserve the compatibility entry point for null-guard checks."""
         return _predicate.null_eq_path(node, info)
 
     def _hi_of(self, node, info):
+        """Preserve the compatibility entry point for upper-bound checks."""
         return _predicate.hi_of(node, info)
 
     def _cmp_hi(self, node, info):
+        """Preserve the compatibility entry point for compound upper bounds."""
         return _predicate.cmp_hi(node, info)
 
     def _cmp_lo(self, node, info):
+        """Preserve the compatibility entry point for lower-bound checks."""
         return _predicate.cmp_lo(node, info)
 
     def _range_pat(self, node, info):
+        """Preserve the compatibility entry point for range recognition."""
         return _predicate.range_pat(node, info)
 
     def _lk_slot(self, table, rkeys, mode, strat, kind, hi) -> int:
@@ -1974,12 +1853,7 @@ class _Gen:
         return slot
 
     def lookup(self, args, loc="") -> str:
-        """`$lookup(键,'表','右键','列'[,'模式'[,'策略'[,'谓词']]])`。
-
-        编译成对索引槽位的方法调用（`_i0.gv(k,'name')`）：索引在 `prepare` /
-        `bind` 阶段一次建好，运行期不再判断模式与策略。语义见
-        `DCG Join 能力设计.md`。
-        """
+        """Emit a lookup-slot call after schema preparation has fixed its mode and strategy."""
         plan = self.lookup_plan(args)
         i = f"_i{plan['slot']}"
         rng = plan["rng"]
@@ -2005,12 +1879,7 @@ class _Gen:
         return f"{i}.q({kexpr},{self._data_var},{lam},{col!r})"
 
     def lookup_plan(self, args) -> dict:
-        """`lookup()` 前半段：校验参数、登记槽位、把三个表达式 emit 出来。
-
-        返回 ``{slot, kexpr, xexpr, ptext, col, strat, rng, keys, pred}``。
-        `aggregate()` 复用同一份解析，保证聚合改写与扫描形态吃的是**同一套**
-        参数校验与同一个槽位（否则同一 schema 里会建出两份同规格索引）。
-        """
+        """Validate lookup arguments, register one slot, and emit expressions shared with aggregate rewriting."""
         n = len(args)
         if n == 2:
             raise SchemaError(
@@ -2065,14 +1934,11 @@ class _Gen:
             rewritten, info = self._pred_rewrite(pred_text)
             pred = self._expr_node({"expr": rewritten})
         rng = self._range_pat(pred, info) if pred is not None else None
-        # 区间图样 + `all`：右键给了等值/前缀键时，用哈希索引先过滤再逐行判定谓词，
-        # 语义不变（这是「等值前缀 + 区间条件」的常用写法）；右键为 null 时没有
-        # 可过滤的键，只能走区间索引的 `all` 形态（`pva` / `pra`）。
+        # For range predicates, hash-filter available equality/prefix keys first; when the right key is null, use the range index directly.
         if rng is not None and strat == "all" and keys is not None:
             rng = None
         if rng is None and keys is None:
-            # 右键为 null 时只能走区间：谓词里必须有一对 `$r.<lo>` / `$r.<hi>`，
-            # 识别不出来多半是谓词写法不在支持范围内（左行统一写 `$l.` 或 `$.`）。
+            # A null right key requires a recognized `$r.<lo>`/`$r.<hi>` range predicate, with left-side paths written as `$l.` or `$.`.
             raise SchemaError(
                 self._fpath(),
                 "第 3 个参数（右键）为 null 时只支持区间谓词 "
@@ -2088,8 +1954,7 @@ class _Gen:
         saved = dict(self._params)
         self._params["$l"] = self._data_var
         try:
-            # 谓词变量映射必须先于任何 emit：区间取值 `rng[0]` 本身就是谓词里的
-            # 左行表达式（`$l1`），晚一步就会当成未知变量报「没有变量作用域」。
+            # Map predicate variables before emitting expressions because the range lower bound itself may reference a left-row variable.
             if pred is not None:
                 self._params.update(self._pred_map(info, self._data_var))
             kexpr = self.emit(args[0])
@@ -2107,16 +1972,7 @@ class _Gen:
                   "$average": "avg"}
 
     def aggregate(self, fname: str, args):
-        """`$sum/$max/$min/$average/$count` 直接吃 `$lookup(...,'all')` 时改发 `aggs()`。
-
-        只有**可证等价**的形态才改写：单实参、实参是 `$lookup` 且第 6 参策略为
-        ``'all'``、`$lookup` 取了列（第 4 参给了列名）、无谓词（谓词只有
-        ``qa``/``q`` 支持，不走列聚合）。其余形态返回 ``None``，由调用方回落到
-        扫描形态——语义完全不变。
-
-        ``$count`` 额外要求：``$lookup`` 的候选一定非空才等价。空桶扫描得 ``0``，
-        ``aggs`` 也走 ``_ct([]) == 0``，两者一致；所以 `$count` 同样可改写。
-        """
+        """Rewrite only equivalent single-argument all-strategy column lookups to `aggs()`, leaving other forms to scan."""
         if len(args) != 1:
             return None
         node = args[0]
@@ -2168,9 +2024,7 @@ class _Gen:
         saved_in_ho = self._in_ho_stmt
         self._params.update({p: p for p in params})
         self._index_var = names[1]
-        # lambda 体是**表达式位置**：其中不能再做语句级内联（`_ho_stmt_inline`），
-        # 否则块会插到整行语句之前引用尚未赋值的循环变量（见其守卫）。嵌套
-        # 高阶函数（如 `$each` 里套 `$each`）因此自然回退 helper，产物正确。
+        # Lambda bodies prohibit nested statement-level inlining to avoid forward references, so nested higher-order calls fall back to helpers.
         self._in_ho_stmt = True
         try:
             text = self.emit(node[2])
@@ -2281,9 +2135,7 @@ class _Gen:
             return None
         arr = self.emit(args[0])
         if not self._defs_live:
-            # 语句表已经被丢掉（`body` 走了无行容器快路径，`self._defs` 不再是产物里
-            # 那张表）：追加进去的累加器名**没人发射**，产物里只会剩一个悬空的
-            # `_tN`（旧行为：`{'v':[_t1 for r in _d]}` -> NameError）。退回 `_rd`。
+            # Fall back to `_rd` when the no-row fast path discarded the statement list, or an inline accumulator would be undefined.
             return None
         init = self.lit(args[2][1])
         helper = _OPS[op]
@@ -2291,10 +2143,7 @@ class _Gen:
         inline_numeric = False
         if elem_type in _NUM_TYPES and isinstance(args[2][1], (int, float)) \
                 and not isinstance(args[2][1], bool):
-            # `itype`（或已推断的元素类型）与数值 init 证明累加器和每个元素
-            # 都是数值；直接发射算术，省掉每个元素一次 `_ad`/`_sb`/`_ml` 调用。
-            # 这与 map/filter 的 typed-element 裸运算一致：违背类型承诺的数据
-            # 不在此快路径的语义范围内。未知/optional 列表仍走原 helper 路径。
+            # Inline arithmetic only when declared/inferred element types and the numeric initializer prove numeric values; unknown or optional lists retain helper semantics.
             inline_numeric = True
         if self._is_listy(args[0]):
             # `_as_list` 是**可证**提升（不是「也许」）：`_rd` 对非容器入参返回
@@ -2307,11 +2156,7 @@ class _Gen:
             else:
                 self._defs.append(f" {acc_var}={helper}({acc_var},{item_var})")
             return acc_var
-        # 证不出数组：`_rd(a, f, init)` 的语义是「非容器 -> undefined；空 -> init；
-        # 否则逐元素折」，一次 `_rd` 调用就覆盖了前两种情况，不必先探一次类型。
-        # 而 `type(a) is list` 时连 `_rd` 的每元素间接调用也省掉 —— 守卫式对
-        # `$.5.a` 这类**运行期才知道**是不是数组的路径是纯收益（见 `_COLUMN_APPEND_MIN`
-        # 上方的实测：常量子键链 1.2783 -> 0.5058 µs/行）。
+        # Use `_rd` when array-ness is unknown, and guard known lists to avoid per-element helper calls while preserving non-container and empty-input behavior.
         t0 = self.tmp()
         acc_var = self.tmp()
         item_var = self.tmp()
@@ -2328,16 +2173,9 @@ class _Gen:
         return acc_var
 
     def _ho_stmt_inline(self, fname, args, lam):
-        """`$each` / `$sift` / `$groupby` 的行级语句展开（见 `_emit_*_stmt`）。
-
-        三者运行期产物都是容器、且 `$each` 会丢弃 undefined 结果，没法像
-        `$map`/`$filter` 那样写成单个推导式；展成行级 `for` 循环既能省掉
-        `lambda` 的逐元素间接调用，又能保持与 `_ea`/`_sf`/`_gb` 逐值等价。
-        """
+        """Expand `$each`, `$sift`, and `$groupby` into row-level loops while preserving helper semantics."""
         if self._in_ho_stmt:
-            # 正处在 lambda / 推导式体内（表达式位置）：语句级内联会把块追加到
-            # 所在行语句之前，引用的循环变量尚未赋值 -> 前向引用。直接回退 helper
-            # （嵌套内联的收益本就很小）。见 `emit_lambda`。
+            # Fall back to helpers inside lambda/comprehension expressions because statement-level inlining would reference loop variables before assignment.
             return None
         if len(args) != 2 or args[1] is not lam:
             return None
@@ -2348,17 +2186,13 @@ class _Gen:
         if _has_free_data_ref(body):
             return None
         if not self._defs_live:
-            # 语句表已被丢掉（无行容器快路径）：追加进去的临时名没人发射，
-            # 产物里只会剩悬空名。退回 helper，与 `_reduce_inline` 同理。
+            # Fall back to helpers when the no-row fast path discarded the statement list, preventing un-emitted temporary names.
             return None
         if self._data_var != "R":
-            # 只发生在 `before`/`after` 钩子或跨行 `py{}` 段（数据行名不是 `R`）：
-            # 那里的 `_defs` 落到错误的作用域，直接回退。
+            # Fall back when hooks or cross-row `py{}` code changes the data-row name, since `_defs` would target the wrong scope.
             return None
         arr = self.emit(args[0])
-        # 语句级 `for` 变量会**泄漏到整行之后**（不像推导式有独立作用域）：绝不能
-        # 用用户形参名当循环变量，否则会覆盖同名的行字段 / 局部临时名。改用 `_tN`
-        # 家族（被 `_BIND_FAMILY` 挡掉，永不撞名）。
+        # Statement-level loop variables leak beyond the loop, so use reserved `_tN` names rather than user parameter names.
         val_var = self.tmp()
         key_var = self.tmp()
         saved = dict(self._params)
@@ -2370,12 +2204,10 @@ class _Gen:
         self._index_var = key_var
         et = self._elem_type(args[0])
         if et is not None and self._is_listy(args[0]):
-            # 只有把「已知是 list」的实参展开时，元素本体才对得上这份 `itype`；
-            # dict 实参的元素是键，不能套用。
+            # Apply `itype` only when expanding a known list, because dict iteration yields keys rather than values.
             self._param_types[val_var] = et
         try:
-            # 回调体同样是表达式位置：期间禁止再嵌套语句级内联（防御性置位，
-            # 与 `emit_lambda` 一致）。
+            # Disable nested statement-level inlining while emitting the callback expression, matching `emit_lambda`'s guard.
             self._in_ho_stmt = True
             text = self.emit(body)
         finally:
@@ -2392,8 +2224,7 @@ class _Gen:
         return self._emit_groupby_stmt(arr, text, val_var, key_var)
 
     def _emit_each_stmt(self, arr, text, val_var, key_var):
-        """`$each`：等价于 `_ea`（dict→items、list/tuple→enumerate、其它→undefined；
-        回调 f(v,k)；结果为 undefined 的跳过）。"""
+        """Match `_ea` semantics for dict/list iteration and omit undefined callback results."""
         a = self.tmp()
         c = self.tmp()
         it = self.tmp()
@@ -2416,8 +2247,7 @@ class _Gen:
         return out
 
     def _emit_sift_stmt(self, arr, text, val_var, key_var):
-        """`$sift`：等价于 `_sf`（`{k: v for k, v in o.items() if _tru(f(v,k))}`，
-        AttributeError→undefined）。键保持原值（`_sf` 不做 `_S` 归一）。"""
+        """Match `_sf` semantics, returning undefined on `AttributeError` while preserving original keys."""
         a = self.tmp()
         it = self.tmp()
         out = self.tmp()
@@ -2434,8 +2264,7 @@ class _Gen:
         return out
 
     def _emit_groupby_stmt(self, arr, text, val_var, key_var):
-        """`$groupby`：等价于 `_gb`（undefined→undefined；非容器提升为单元素；
-        回调 f(v,i)；键 `_S` 归一、不可哈希键退 `str`；undefined 键丢弃）。"""
+        """Match `_gb` semantics for undefined inputs, scalar promotion, normalized keys, and discarded undefined keys."""
         a = self.tmp()
         t = self.tmp()
         out = self.tmp()
@@ -2461,6 +2290,7 @@ class _Gen:
         return out
 
     def rfunc(self, qual: str, args) -> str:
+        """Register and emit a runtime-dispatched user function call."""
         if qual not in self.rfuncs:
             self.rfuncs.append(qual)
         return "_x(" + repr(qual) + "," + \
@@ -2496,11 +2326,9 @@ class _Gen:
 
     @staticmethod
     def lit(v) -> str:
-        # Keep the historic method for callers; the stateless renderer lives in
-        # codegen_text so literal formatting can be tested independently.
+        """Keep the compatibility entry point for Python literal rendering."""
         return _literal_text(v)
 
-    # ---------------------------------------------------- py{} 多语句块
     def pyblock(self, node) -> str:
         """`("pyblock", stmts_source, [free...], loc)` -> 命名辅助函数的调用式。
 """
@@ -2612,11 +2440,12 @@ class _Gen:
         out.append(stmts[pos:])
         return "".join(out)
 
-    # ---------------------------------------------------- 字段装配
     def field_value(self, name: str, spec: dict) -> str:
+        """Preserve the field-value entry point used by callers."""
         return self._field_value(name, spec)
 
     def _field_value(self, name: str, spec: dict) -> str:
+        """Render a field specification from its configured value source."""
         if "const" in spec:
             base = self.lit(spec["const"])
         elif "value" in spec:
@@ -2692,10 +2521,7 @@ class _Gen:
             self._nested_scopes.pop()
             self._nested_specs.pop()
             self.cur_field, self.cur_key = prev
-        # 这里曾额外要求「这一格读不会抛」才发字面量（旧的 `_read_safe()`）。实测这条是纯保守：
-        # 字面量与 `_ob` 在读失败时抛的是同一个异常（真错误照样抛），唯一语义
-        # 差别是 undefined 值的键要丢掉 —— 那由上面的 `_never_undef` 已经保证。
-        # 列级求值（`_col_value`）在 `return` 之后：令牌占位符由 `plan` 定好后
+        # Read-safety checks are unnecessary here because both access forms raise the same real errors and `_never_undef` already protects undefined keys.
         if self._nested_col_mode:
             if spec.get("type") == "list":
                 if flat:
@@ -2811,23 +2637,14 @@ class _Gen:
         return self.lit(val)
 
     def _expr_names(self, spec):
+        """Collect field names referenced by an expression specification."""
         out = set()
         if "expr" in spec:
             self._node_names(self._expr_node(spec), out)
         return out
 
     def _col_stmt_column(self, stmts, path) -> str:
-        """`optional` 多段路径的列改成语句级 `for` + `try/except`（无行容器快路径专供）。
-
-        `_ix_get` 链每行都要建两层调用与两个函数体；直读快得多。三种失败分别处理：
-
-          * `IndexError` / `KeyError` —— 短行或缺键，落 `None`（与原 walrus 版一致）；
-          * `TypeError` —— 基座是标量（`_ix_get` 对**标量返回自身**）、`None`
-            或不可下标对象。必须回退到原来的 `_ix_get` 链再判 `_U`，**不能**直接
-            落 `None`：`_ix_get(5,'a')` 是 `5`，原产物那一格就是 `5`。
-
-        返回列变量名；语句行追加到 `stmts`（由 `module()` 的 `no_row` 分支发射）。
-        """
+        """Emit direct optional-path reads with fallback to `_ix_get` on `TypeError`, preserving scalar-base semantics."""
         bare = "r[%r]" % (path[0],)
         for k in path[1:]:
             bare = "%s[%r]" % (bare, k)
@@ -2878,9 +2695,7 @@ class _Gen:
                 # 单段 + 无 default：与行模式 `field_value` 的 `get_text` 同口径 ——
                 _single = (len(path) == 1 and isinstance(path[0], str)
                            and self._rows_mapping())
-                # 无行容器快路径下，多段 optional 读取一行要建两层 `_ix_get` 调用；
-                # 改走语句级 `try/except` 直读（见 `_col_stmt_column`）。单段与
-                # 有 `default` 的保持原样：它们本就只有一次调用。
+                # On the no-row fast path, multi-segment optional reads use statement-level `try/except`; single-segment and defaulted reads retain one helper call.
                 if (stmts is not None and opt and "default" not in spec
                         and len(path) >= 2 and row_of == "_d"):
                     return self._col_stmt_column(stmts, path)
@@ -2909,7 +2724,7 @@ class _Gen:
                 if safe_expr:
                     self.safe = saved + 1
                 text = self.subst(self.emit(self._expr_node(spec)))
-                # DEFECT-017/018 + 接口 「`optional: true` 才生成守卫。
+                # 仅 optional 字段需要生成 undefined 守卫。
                 if "default" in spec:
                     text = f"_df({text},{self.lit(spec['default'])})"
                 elif opt:
@@ -2963,33 +2778,23 @@ class _Gen:
                     return self._emit_object("_", spec)
                 finally:
                     self._nested_col_mode = saved_nm
-            # 与 :meth:`field_value` 逐字同口径（DEFECT-014）：**只看 optional /
+            # 只根据 optional 和 default 声明决定安全读取方式。
             safe_expr = bool(spec.get("optional")) or "default" in spec
             if safe_expr:
                 self.safe = saved[0] + 1
             text = self.subst(self.emit(self._expr_node(spec)))
-            # `expr` 的 `default` 兜底，与 `_col_value` 同一处修正（DEFECT-016）。
+            # 表达式字段使用 default 声明提供的回退值。
             if "default" in spec:
                 text = f"_df({text},{self.lit(spec['default'])})"
             elif bool(spec.get("optional")):
-                # 与 `_col_value` 的 `expr` 分支同一处守卫（规则 7）：optional 无
+                # optional 表达式缺失时返回 None。
                 text = f"None if (_v:={text}) is _U else _v"
             return text
         finally:
             (self.safe, self.raw, self.locals, self._binds, self._data_var) = saved
 
     def _expr_shareable(self, spec) -> bool:
-        """该字段的逐行表达式**重复求值是否等价**（决定能不能跨字段共享一次）。
-
-        不能共享的三类：
-          * `py{}` / `py:{}` / `@外部函数`（`_ir.PY` / `PYBLOCK` / `RFUNC`）—— 用户代码，
-            可能有副作用，算一次和算两次结果未必一样；
-          * `$random` / `$shuffle` / `$now` / `$millis` / `$eval`（`_CSE_IMPURE`）—— 每次
-            调用结果不同，共享会改变语义（与 `_cse_collect` 同一张黑名单）；
-          * IR 编译失败（交给原有路径报错，这里不抢）。
-
-        `value` 形态的路径读取天然纯，不必解析 IR。
-        """
+        """Return whether repeated evaluation is equivalent, excluding user code, impure calls, and IR errors."""
         if "value" in spec and "expr" not in spec and "fields" not in spec:
             return True
         try:
@@ -3003,28 +2808,7 @@ class _Gen:
         return _is_pure_ir(node, _CSE_IMPURE)
 
     def _share_row_parts(self, cells) -> list:
-        """`shape="rows"`：把**同一行里文本完全相同**的格子合并成一次求值（P1）。
-
-        以前 `rows`/`dict` 走无行容器快路径时，`body()` 里 `_cse_plan()` 辛苦算出来的
-        提升计划（`defs`）**根本不会被发射**（`module()` 的 `no_row` 分支只发 `finish()`），
-        于是同一表达式在一行里被算两次。这里用 walrus 在**首次出现处**赋值、后续引用：
-
-            {'b':(_f0:=_fnm(r['n'],'#,##0.00')),'c':_f0}
-
-        **赋值必须先于引用**：dict 字面量按声明顺序求值，所以只有「第一次出现的那个
-        格子」拿到 `(_fN:=…)`，后面的格子直接写 `_fN` —— 顺序由 `self.fields` 的声明
-        顺序保证，不会出现先用后赋。
-
-        只合并 `_expr_shareable()` 为真的格子：`py{}`/`@外部函数`/`$random` 这类
-        算两次和算一次不等价，宁可慢也不能改语义。
-
-        **只对出现 ≥2 次的文本动手**（`Counter` 两遍扫描）：只出现一次的格子包成
-        `(_f0:=...)` 是纯粹的噪音 —— 不省任何计算，还让产物多一个变量、让文档块
-        字节变化。这一点由 `tests/test_codegen_optimizations.py` 的
-        `test_single_use_is_left_alone` 守住。
-
-        返回与 `cells` 同序的 `"键:值"` 字符串列表。
-        """
+        """Share repeated, pure row expressions through declaration-ordered walrus bindings, leaving single-use cells unchanged."""
         if self.mode == "raw":
             return [f"{key!r}:{text}" for key, text, _ok in cells]
         counts: dict = {}
@@ -3047,28 +2831,7 @@ class _Gen:
         return out
 
     def _share_columns(self, cells) -> list:
-        """`shape="dict"`：把**文本完全相同**的整列合并成一次求值（P2）。
-
-        `dict` 是列式容器，每列一条 `[X for r in _d]`。同一路径出现在多列时（8 列都
-        取 `$.a` 这种），以前是 8 趟独立推导式，各扫一遍全量数据：
-
-            {'a':[r['a'] for r in _d],'b':[r['a'] for r in _d],…}   # 8 趟
-
-        现在只算一趟，其余列**复制**这个 list：
-
-            {'a':[_a0:=_up(r['n']) for r in _d],'b':list(_a0),…}
-
-        **`list()` 复制是语义必需，不能省**：`dict` 的两个键若指向同一个 list 对象，
-        调用方 `out['a'].append(x)` 会连带改掉 `out['b']` —— 那是错值，不是优化。
-
-        只合并 `_expr_shareable()` 为真的列（同 `_share_row_parts` 的理由）。
-
-        **不要把这个推广到「所有 dict 列」**：实测 8 个**不同**路径的 dict 产物
-        132.62ms 与手工行式单趟 132.74ms 之比是 x0.999 —— 多趟本身不慢，只有
-        **重复同列**才慢（8 列同一 `$.a` 时 x4.597）。去重只对文本相同的列生效。
-
-        返回与 `cells` 同序的 `"键:列表达式"` 字符串列表。
-        """
+        """Share repeated pure column expressions and copy reused lists so output columns remain independent."""
         if self.mode == "raw":
             return [f"{key!r}:{text}" for key, text, _ok in cells]
         counts: dict = {}
@@ -3098,6 +2861,7 @@ class _Gen:
         plan = []
 
         def walk(ns, sp, rws, d, tab):
+            """Visit aggregate objects and record reusable source columns."""
             for i, (n, s) in enumerate(zip(ns, sp)):
                 if not (s.get("aggregate") and s.get("type") == "object"
                         and "fields" in s):
@@ -3126,6 +2890,7 @@ class _Gen:
             names_of[i] = "_a" + str(rank + 1) if rank else "_a"
 
         def resolve(text):
+            """Replace temporary column markers with allocated local names."""
             for i, real in enumerate(plan):
                 text = text.replace("\x00" + str(i), names_of[i])
             return text
@@ -3145,6 +2910,7 @@ class _Gen:
         out: list = []
 
         def walk(specs: dict) -> None:
+            """Collect expression roots recursively from nested field specs."""
             for spec in specs.values():
                 if not isinstance(spec, dict):
                     continue
@@ -3189,6 +2955,7 @@ class _Gen:
         return out - shadow
 
     def _node_names(self, node, out: set) -> None:
+        """Collect variable names from an IR subtree."""
         if isinstance(node, (tuple, list)):
             if isinstance(node, tuple) and node:
                 if node[0] == _ir.LAMBDA:
@@ -3222,6 +2989,7 @@ class _Gen:
         self._defs_live = True     # 语句表从这一刻起真的会被发射（见 `__init__`）
 
         def value(name, spec):
+            """Evaluate one field specification under the current generation mode."""
             mode = self.raw_mode(spec)
             old, self.raw = self.raw, mode
             prev = self._enter(name, spec)
@@ -3283,9 +3051,7 @@ class _Gen:
             (only,) = tuple(self.fields)
             if only in values:
                 return defs, values[only]
-        # 第三条路径：`dict` + 裸名互引 + 列数够多 -> 行循环里**直接**往各列 append，
-        # 不造行容器、不做第二趟转置。见 `_column_append_plan` / `_COLUMN_APPEND_MIN`。
-        # 放在 `_flat_row` **之后**：单键输出没有"列"可写，且那条路更短。
+        # After `_flat_row`, eligible wide dict outputs append directly to columns in one row pass without building or transposing row containers.
         plan = self._column_append_plan(values)
         if plan is not None:
             self._col_plan = plan
@@ -3298,47 +3064,20 @@ class _Gen:
         return defs, row
 
     def _col_append_eligible(self) -> bool:
-        """是否该走「行循环里单趟往各列 append」这条发射路径（列直写）。
-
-        判据只有四条 —— **和「有没有裸名互引」无关**：
-
-        * `dict` 形状（只有它是列式容器，`_finish_expr` 才能按列拼返回值）；
-        * 没开 TRACE（记的是 `(R, 上一行)`，没有行容器就没有可记的行）；
-        * 没有**不能整层直出**的 aggregate（那种要跨行归并，本路径没有行容器）；
-        * 非直出列数 `>= :data:`_COLUMN_APPEND_MIN``（低列数时行容器 + 逐列转置
-          与单趟 append 的差别在噪声内，交叉点见该常量）。
-
-        早先这里还要求 `self._refs`（裸名互引）非空，理由是「`_columns_from_source`
-        的无行容器快路径已经足够快」。**这个理由是错的**：那条快路径每列各发一条
-        `[<expr> for r in _d]`，是**每列一趟全量扫**（`OPTWIDE` 那种 9 列 dict 就是
-        9 趟），而单趟 `for R in _d:` + `.append` 的列数无关开销明显更低。互引只是
-        `_columns_from_source` 放弃快路的原因之一，不是「该不该列直写」的判据 ——
-        两件事被同一条 `if` 混在一起了，`_columns_from_source` 里那句
-        `if self._col_append_eligible(): return None` 才是把二者对齐的地方。
-        """
+        """Enable direct column appends for dict output without trace or non-direct aggregates when the column threshold is met."""
         if self.shape != "dict":
             return False
         if self.trace:
             return False
         for spec in self.fields.values():
             if spec.get("aggregate") and not self._direct_aggregate(spec):
-                # 不能整层直出的 aggregate 要**跨行**归并（`_aggregate_plan` 从 `_o`
-                # 起算），本路径没有行容器 -> 退回行容器分支，别把顶层对象降级成逐行对象
+                # Aggregates that require cross-row reduction need `_o`, so this path must fall back rather than emit per-row objects.
                 return False
         cols = [n for n in self.fields if not self._direct_aggregate(self.fields[n])]
         return len(cols) >= _COLUMN_APPEND_MIN
 
     def _column_append_plan(self, values):
-        """`dict` 形状的**列直写**发射计划：`[(列变量, 逐行值表达式), ...]`，或 `None`。
-
-        启用条件见 :meth:`_col_append_eligible`。走上这条路径时，旧代码只能造行容器
-        `_o`，再对每一列补一趟 `[r[i]for r in _o]` 转置（第二趟全量扫），或者（无裸名
-        互引时）每列各发一条 `[<expr> for r in _d]` 的独立推导式。这里改为行循环内
-        **单趟**往各列 `append`，列表达式直接取 `body()` 已算好的 `values[...]`（被
-        引用字段已是局部名，内联表达式只依赖这些局部名），因此**不会重复求值**。
-
-        列数少于 :data:`_COLUMN_APPEND_MIN` 时返回 `None`（交叉点实测见该常量）。
-        """
+        """Return a single-pass per-column append plan, or `None` when the eligibility or column threshold fails."""
         if not self._col_append_eligible():
             return None
         cols = [n for n in self.fields if not self._direct_aggregate(self.fields[n])]
@@ -3363,10 +3102,7 @@ class _Gen:
         if self.shape not in ("dict", "rows") or self._refs:
             return None
         if self._col_append_eligible():
-            # 列直写（单趟 `for R in _d:` + 各列 `.append`）比这条快路径更划算：
-            # 后者每列各发一条 `[<expr> for r in _d]`，是**每列一趟全量扫**。
-            # 本方法返回非 `None` 会让 `body()` 在行循环之前就 `return [], None`，
-            # 列直写因此永远排不上号 —— 这两条路径互斥，谁赢由这里决定。
+            # Return `None` when direct appends should win, because this per-column comprehension path scans all rows once per column and is mutually exclusive with it.
             return None
         for spec in self.fields.values():
             if spec.get("aggregate"):
@@ -3424,7 +3160,6 @@ class _Gen:
 """
         return _stable_topo(deps, names, path)
 
-    # ---------------------------------------------------- 产物装配
     def _expr_roots(self) -> list:
         """本 schema 里所有 `expr` 的 IR 根节点（递归进嵌套 `fields`）。
 """
@@ -3432,6 +3167,7 @@ class _Gen:
         seen: set = set()
 
         def walk(fields):
+            """Visit nested fields and collect each distinct expression root."""
             for name, spec in fields.items():
                 if not isinstance(spec, dict):
                     continue
@@ -3452,6 +3188,7 @@ class _Gen:
         return out
 
     def module(self, sha1: str = "") -> str:
+        """Assemble a module from planned imports and generated function bodies."""
         # 元素类型推导（A 项）：从**使用方式**反推 `type:"list"` 字段的元素类型。
         self._infer_elem_types(self._all_expr_roots())
         # 类型推导默认关闭：`type: "any"` 的值域包含 null 与缺失键，从运算上下文
@@ -3528,37 +3265,7 @@ class _Gen:
         hook_names = iter(f"_h{i}" for i in range(len(hook_funcs)))
         if self.trace:
             L.append("TRACE=[]")
-        # =====================================================================
-        # 注入锚点：**本文件最脆弱的结构**，动这段之前先读完这段注释。
-        #
-        # 产物是「先排函数体、再回头塞模块级行」拼出来的：`L` 一开始只有
-        # `def run(...)` 和它的函数体，模块级常量（`_RX0=_rx(...)`、`_SP=`、
-        # `_g=globals()`）和 `py{}` 辅助函数都是**后插入**的。插到哪里全靠三个
-        # 下标：
-        #
-        #   def_at   `def run(...)` 那一行的下标；模块级行一律插在它**之前**。
-        #   pro_at   `$lookup` 槽位绑定（` _T=` / ` _iN=`）的插入点，在 `def run`
-        #            **之后**、`before`/`where` 之前，即**函数体最前面**。
-        #   bind_at  `_local_binds` 的插入点，在 `pro` 之后（`_g=globals()` 之后
-        #            一行起）。
-        #
-        # 任何时刻都必须成立的不变量：
-        #     def_at  <  pro_at  <=  bind_at
-        #
-        # 三个锚点都是「插入点」语义：`L[i:i]=...` 插 n 行会让下标 >= i 的元素
-        # 整体后移 n，所以 **i 之后**的锚点都必须 += n。于是只有两种合法动作：
-        #
-        #   1) 在 `def_at`（或它之前，如 `py_tail`）插 n 行模块级行
-        #      -> def_at / pro_at / bind_at **三个全部** += n（`_at_before_def`）。
-        #   2) 在 `pro_at` 插 n 行函数体行
-        #      -> 只有 `bind_at` += n（`_at_body_head`）。
-        #
-        # 漏平移任何一处，后面就会拿**旧下标**去插，把带一个前导空格的函数体语句
-        # 丢到模块级，产物立刻 `IndentationError: unexpected indent`。这不是假
-        # 设：`_rx_consts`（`$match` 的 `_RX0=`）与 `py{}` 的 `late_blocks` 两处
-        # 都曾漏平移 `pro_at`，导致 `$match`+`$lookup`、`py{}`+`$lookup` 同现时
-        # 100% 编译失败（`tests/test_codegen_insert_order.py` 专门钉这个）。
-        # **新增插入点时必须走下面两个函数，不要直接 `L.insert` / `L[i:i]=`。**
+        # Injection invariant: module-level rows go before `def run`, prologue bindings go at the function-body head, and the two helpers below must shift all later anchors to prevent misplaced indented lines.
         def _at_before_def(n):
             """在 `def run` 之前（或 `def_at` 上）插了 n 行模块级代码。"""
             nonlocal def_at, pro_at, bind_at
@@ -3572,10 +3279,7 @@ class _Gen:
             bind_at += n
 
         def_at = len(L)
-        # 签名**无条件**带 `tables=None`：不含 `$lookup` 的产物也接受第二个参数。
-        # 不含 lookup 时函数体**完全不读** `tables`，也不发 `_SP` / `_dot`，
-        # 因此产物除本行外逐字节不变。调用方不必再按 schema 有无 `$lookup`
-        # 分成两种调用方式。
+        # Always accept `tables=None` for a uniform generated signature, while schemas without lookups neither read it nor emit lookup support.
         L.append("def run(_d,tables=None):")
         if self.cython:
             L.append(" cdef object _o")
@@ -3599,16 +3303,13 @@ class _Gen:
         if before_expr is not None:
             L.append(f" _d=_hb({before_expr}(_d))")
         if self.where:
-            # `output.where`：逐行布尔表达式，作用在**输入行**上（与字段 `expr`
-            # 同作用域，`$.` = 当前行）；早于行循环，故 `out_count` 按留下的行算。
+            # `output.where` filters input rows before the output loop, so `out_count` reflects only retained rows.
             L.append(" _d=[R for R in _d if (%s)]"
                      % self.subst(self._where_cond()))
         # `after` 是否命中「折叠某一列」的窄图样（见 `_stream_fold_plan`）。必须在
         stream = None if no_row else self._stream_fold_plan()
         if self._col_plan is not None:
-            # 第三条路径：`dict` + 裸名互引 + 高列数 —— 行循环里**单趟**往各列 append，
-            # 不造行容器 `_o`、不做逐列转置。列变量用 `_c0.._cN`（不与 `_BIND_FAMILY`
-            # 的 `_t\d+`/`_f\d+`/`_i\d+` 族冲突，也不撞 `_BIND_FIXED` 的 `_c`）。
+            # The wide-dict path appends each column in one row pass using `_cN` names that do not collide with reserved binding families.
             for var, _ in self._col_plan:
                 L.append(f" {var}=[]")
             L.append(" for R in _d:")
@@ -3623,8 +3324,7 @@ class _Gen:
         elif no_row:
             # 无行容器快路径（`dict` 形状、无跨字段共享）：不建 `_o`、不逐行循环。
             ret = self.finish()
-            # `_finish_expr` 可能把 optional 多段读取的列改成语句级循环
-            # （见 `_col_stmt_column`）：那些语句必须排在 `return` 之前。
+            # Emit statement-level optional-path reads before the return expression produced by `_finish_expr`.
             for s in self._col_stmts:
                 L.append(" " + s)
             L.append(" " + ret)
@@ -3670,15 +3370,10 @@ class _Gen:
         late_blocks = self.pyblocks[emitted_blocks:]
         if late_blocks:
             L[py_tail:py_tail] = late_blocks
-            # 插入点是列表**中部**（`py_tail` 之后还有 `_sh` 等模块级辅助），
-            # 但仍在 `def run` 之前 —— 三个锚点一起后移。
+            # This insertion is inside the module-level list but before `def run`, so all three anchors must shift.
             _at_before_def(len(late_blocks))
             emitted_blocks += len(late_blocks)
-        # 正则字面量 -> 模块级常量（见 `rx_const`）：必须在 `def run` **之前**，
-        # 否则行循环里每行还是要调一次 `_rx()`。插点必须在 `def_at` 上，
-        # 且要同步平移 `pro_at` / `bind_at`（`_at_before_def`）。
-        # `finish()` 会追加 `_rx_consts`（dict/rows 的列推导式），所以这里才是
-        # 唯一「已齐全」的时刻 —— 与 `lookups` 同一处理方式。
+        # Emit regex constants before `def run` after `finish()` has collected them, using `_at_before_def` to shift all later anchors.
         if self._rx_consts:
             # 模块级：**不能有前导空格**（`_SP=` 同此处理，见下）。
             consts = ["%s=_rx(%r,%r)" % (n, p, f)
@@ -3688,9 +3383,7 @@ class _Gen:
             _at_before_def(len(consts))
         src = "\n".join(L) + "\n"
         if self.lookups:
-            # `_SP` 与槽位绑定在**字段发射之后**才定：`$lookup` 是在 `finish()` 里
-            # 才被编译到的（`self.lookups` 此时才齐全）。签名本身已在上面统一发出，
-            # 这里只补「有 `$lookup` 才需要」的部分：规格表常量 + 槽位预处理。
+            # After field emission, add lookup specifications and slot setup only when `finish()` has collected lookups.
             pro = [" _T=_dot(tables,_SP)"]
             pro += [" _i%d=_T[%r].s%d" % (i, s["table"], i)
                     for i, s in enumerate(self.lookups)]
@@ -3699,20 +3392,14 @@ class _Gen:
             L.insert(def_at, "_SP=" + repr(self.lookups))
             _at_before_def(1)
             src = "\n".join(L) + "\n"
-        # 局部绑定只服务 `run` **函数体**：模块级行（`_RX0=_rx(...)`、`_SP=`、
-        # `_hq0=`）里的 helper 名不需要（也不该）在 run 里再绑一次，否则产物会
-        # 多出 `_rx=_g['_rx']` 这种死绑定。`_uses_helpers` 仍扫全篇 —— import
-        # 行是模块级的，模块级用到 helper 也必须发。
+        # Bind helpers only for `run`; module-level helper references still require imports but should not create unused function-local bindings.
         run_head = src.find("def run(")
-        # release 模式：helper 名直接走模块级 `import *`，
-        # 不再在 `run` 里发 `_g=globals()` 与 `_x=_g['_x']` 这些调试期绑定。
+        # Release mode uses module-level imports directly and omits debug-only `_g=globals()` and helper bindings.
         binds = ([] if self.release_mode
                  else self._local_binds(src[run_head:] if run_head >= 0 else src))
         if binds:
             L.insert(def_at, "_g=globals()")
-            # `_g` 是模块级行（`def run` 之前），插完 `bind_at` 已经后移一行 ——
-            # 而 `binds` 本身紧跟 `_g` 那一行，故用 `bind_at` 而不是 `bind_at+1`：
-            # 不变量 `def_at < pro_at <= bind_at` 由 _at_before_def 维护。
+            # `_g` is inserted before `run` and shifts `bind_at`; bindings follow it, preserving `def_at < pro_at <= bind_at`.
             _at_before_def(1)
             L[bind_at:bind_at] = binds
             src = "\n".join(L) + "\n"
@@ -3731,8 +3418,7 @@ class _Gen:
     def _shared_columns(self):
         """`shape="dict"` 下需要在 `return` 之前预算的共用列（见 `_aggregate_plan`）。"""
         if self._col_plan is not None:
-            # 第三条路径没有行容器 `_o`：共用列（`[r[i]for r in _o]`）无从取，且各列
-            # 已在行循环里单趟直写，无需预算。
+            # Direct-append output has no `_o` row container and already emits each column once, so shared-column copying is unnecessary.
             return []
         if self.shape != "dict" or self._flat_row():
             return []
@@ -3840,11 +3526,7 @@ class _Gen:
         return names
 
     def _expand_pos(self):
-        """`output.expand` 的目标列在**位置行**里的下标；`None` = 行本身就是该列。
-
-        `shape="list"` 的每一行都是按声明顺序排的位置行（`[v0, v1, ...]`），
-        所以下标就是「非直出 aggregate 字段」里的序号。
-        """
+        """Return the expanded field's declaration-order index in list-shaped rows, or `None` when rows are the value."""
         if self.shape != "list":
             return None
         names = [n for n in self.fields
@@ -3858,9 +3540,7 @@ class _Gen:
         """形状包装 —— **编译期**定型，运行期零形状判断。"""
         e = self._finish_expr()
         if self.expand:
-            # `output.expand`：1:N 展开放在 shape 组装之后、`after` 之前。
-            # `shape="list"` 的行是位置行，必须给出目标列的下标，否则会把整行
-            # 当数组展开（展开对象错位）。
+            # Apply `output.expand` after shape assembly and before `after`, using a target index for positional list rows.
             e = "_xp(%s,%r,%r)" % (e, self.expand, self._expand_pos())
         return "return " + e
 
@@ -3906,12 +3586,9 @@ class _Gen:
             if self._columns_from_source() is not None:
                 # 每个字段各是一条从原始行 `_d` 起算的推导式。与 `_aggregate`
                 cells = []      # (键, 整列表达式, 是否可与同文本的列共享)
-                # optional 多段读取可以改走语句级 `try/except`：语句收集在这里，
-                # 由 `module()` 的 `no_row` 分支排在 `return` 之前（`finish()` 先
-                # 求表达式、再取语句，顺序不能反）。
+                # Collect optional multi-segment reads as statements here so `module()` can emit them before the no-row return.
                 stmts = self._col_stmts = []
-                # 单字段 `dict` 是「裸存」形态（`_flat_row`）：整列就是一条推导式，
-                # 产物文本被 DEFECT-017 回归钉死，且没有两层读取的开销可省。
+                # Keep the single-field flat-dict comprehension because its output is regression-pinned and has no nested-read overhead to remove.
                 stmts_arg = None if self._flat_row() else stmts
                 for n, s in self.fields.items():
                     if s.get("aggregate"):
@@ -3994,12 +3671,13 @@ class _Gen:
         return "_o"
 
 
-# ---------------------------------------------------------------- 公开 API
 def _check_reserved(schema: dict) -> None:
+    """Reject fields that collide with generated module names."""
     return _validation.check_reserved(schema, _RESERVED)
 
 
 def _check_aggregate_shape(norm: dict) -> None:
+    """Validate aggregate declarations against the output container shape."""
     return _validation.check_aggregate_shape(norm)
 
 
@@ -4036,12 +3714,7 @@ def _generate_norm(norm: dict, *, cython: bool = False,
 def generate(schema: dict, *, cython: bool = False,
              inline_optional: bool = True, registry=None,
              strict_qualname: bool = True, mode: str = "debug") -> str:
-    """规范 schema -> 产物源码。纯函数；纯 Python 模式下只 `compile` 一次。
-
-    `mode` 取 `raw`、`debug` 或 `release`：raw 保留 helper 以便定位，debug
-    是默认的保守形态，release 信任 schema 声明类型并去掉 `run` 里的调试绑定。
-    `inline_optional` 只选择 optional undefined 守卫的发射形式，不改变三档模式。
-    """
+    """Generate source from a normalized schema, compiling once in pure-Python mode with `raw`, `debug`, or `release` behavior."""
     _validate_mode(mode)
     return _generate_norm(validate(schema), cython=cython,
                           inline_optional=inline_optional,
@@ -4050,25 +3723,20 @@ def generate(schema: dict, *, cython: bool = False,
 
 
 def specs_of(schema: dict, *, registry=None) -> list:
-    """schema 需要的右表索引规格（按 `$lookup` 出现顺序，即槽位号 `s0`、`s1`…）。
-
-    每项是 dict：``{"table","key","mode","strategy","kind","hi"}``；`kind` 为
-    ``"hash"`` 或 ``"range"``。`dcg.prepare` / `dcg.bind` 用它把 schema 与调用方
-    建好的 ``dcg.Table`` 对上。**纯查询**：不产生副作用，也不落盘。
-    """
+    """Return the schema's ordered lookup index specifications without side effects or file writes."""
     g = _Gen(validate(schema), False, True, registry=registry)
     g.module()
     return [dict(s) for s in g.lookups]
 
 
 def _validate_mode(mode: str) -> None:
+    """Accept only the supported source-generation modes."""
     if mode not in ("raw", "debug", "release"):
         raise ValueError("mode must be 'raw', 'debug', or 'release'")
 
 
 def _runtime_fingerprint() -> str:
-    """`dcg.runtime` 的 helper 指纹（sha1 前 16 位）。
-"""
+    """Return the first 16 hex characters of the `dcg.runtime` helper SHA-1 fingerprint."""
     import hashlib
     from . import runtime as _rt
     h = hashlib.sha1()
@@ -4081,8 +3749,7 @@ def _runtime_fingerprint() -> str:
 
 
 def _generator_version() -> str:
-    """生成器版本（`pkg_version.generator_api`）。
-"""
+    """Return the generator API version string."""
     try:
         from . import __version__ as _v
     except Exception:                                  # pragma: no cover
@@ -4093,10 +3760,7 @@ def _generator_version() -> str:
 def build(schema: dict, out_dir: str, *, name: str | None = None,
           overwrite: bool = False, registry=None, mode: str = "debug",
           strict_qualname: bool = True) -> dict:
-    """落盘 Python、可选 trace 和 manifest；发布前完整生成并暂存全部产物。
-
-    各目标文件以单次 replace 发布；多个文件之间不具备文件系统级事务性。
-    """
+    """Stage Python, optional trace, and manifest artifacts before publishing each target with one replace operation."""
     _validate_mode(mode)
     norm = validate(schema)
     if name is not None:
@@ -4148,8 +3812,7 @@ def build(schema: dict, out_dir: str, *, name: str | None = None,
                 "name", f"schema 已变更: gen/{mod}.py 的内容与本次生成不同"
                         f"（sha1 {sha1}）；确认要覆盖请传 overwrite=True")
 
-    # 写齐所有临时文件、并准备好旧版恢复副本后才开始发布。
-    # 传入模块对象以保留对 codegen.os 的测试注入能力。
+    # Stage all temporary files and recovery copies before publishing, while retaining module-level `codegen.os` test injection.
     publish_artifacts(artifacts, gen_dir, os_module=os)
     return manifest
 
@@ -4164,8 +3827,8 @@ def load(path: str, mod_name: str | None = None):
     return m
 
 
-# ---------------------------------------------------------------- CLI
 def _main(argv=None):
+    """Parse command-line options and generate or publish an artifact."""
     import argparse
     ap = argparse.ArgumentParser(prog="python -m dcg.build",
                                  description="DCG v2 代码生成")

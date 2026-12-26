@@ -890,10 +890,6 @@ __all__ = ["validate", "SchemaError", "generate", "build", "gen_name",
 * IR 层：41 个符号（16 节点常量 + `KINDS/UNARY_OPS/BIN_OPS` + 16 构造器 + `kind/loc_of/children/walk/is_const/key_path`）。
 * 策略表：`Unsupported ROW_FUNCS HIGHER_ORDER NONDETERMINISTIC STRUCTURAL BARE_CALL_ALIASES is_row_func rejection_reason`。
 
-### 9.3 Schema 结构速查
-
-Schema 的顶层四块、输出形态、取值三键、嵌套规则与硬规则见 §4（本文件不再重复）。
-
 ---
 
 ## 10. 关键设计决策与理由

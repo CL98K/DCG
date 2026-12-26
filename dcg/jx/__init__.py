@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG v2 · JSONata 编译器。
-"""
+"""JSONata parsing, policy checks, and compilation to the DCG IR."""
 from .compiler import (
     RESERVED_PREFIX,
     analyze_py_segment,
@@ -31,7 +30,7 @@ __all__ = [
     "ROW_FUNCS",
     "HIGHER_ORDER",
     "NONDETERMINISTIC",
-    # 链解析的唯一权威；codegen 也走它）
+    # Shared path helpers keep compilation and code generation consistent.
     "parse_path",
     "parse_chain",
     "parse_path_chain",
@@ -39,6 +38,6 @@ __all__ = [
     "chain_ir",
     "FIELD_REF",
     "count_symbolic",
-    # jx 保留给 codegen 的命名空间前缀 ``__jx``：用户反引号段里出现即 Unsupported。
+    # This prefix reserves the generated placeholder namespace.
     "RESERVED_PREFIX",
 ]

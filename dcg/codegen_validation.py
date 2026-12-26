@@ -50,6 +50,7 @@ def check_aggregate_shape(norm: dict) -> None:
         return
 
     def walk(fields: dict, prefix: str) -> None:
+        """Reject aggregates at any depth under a non-dict output shape."""
         for fname, spec in fields.items():
             path = f"{prefix}.{fname}"
             if spec.get("aggregate"):
